@@ -19,7 +19,7 @@ from caplife.tables import table
 
 from caplife.accounts import models_to_train_again, save_controls, save_model_controls, saved_picker
 from caplife.measurement_review import read_experimental_csv
-from caplife.upload_ui import kept_file_uploader, matched_file, show_notes
+from caplife.upload_ui import kept_file_uploader, show_notes
 from caplife.real_data import RealDataValidationError
 from caplife.versioning import code_version
 from caplife.rul_workflow import (
@@ -244,19 +244,15 @@ def _retrain_inputs() -> dict | None:
     with right:
         outcomes = kept_file_uploader("New outcomes (optional)", key="caplife_rul_new_outcomes")
     notes, added = [], []
-    for kind, upload, place, merge in (("measurements", measurements, left, merge_measurements),
-                                       ("outcomes", outcomes, right, merge_outcomes)):
+    for kind, upload, merge in (("measurements", measurements, merge_measurements),
+                                ("outcomes", outcomes, merge_outcomes)):
         if upload is None:
             continue
         if upload.size > 8 * 1024 * 1024:
             st.error(f"{upload.name} exceeds the 8 MB limit.")
             return None
-        with place:
-            matched = matched_file(upload.name, upload.getvalue(), kind, f"caplife_rul_new_{kind}")
-        if matched is None:
-            return None
         try:
-            data[kind], note = merge(data[kind], matched)
+            data[kind], note = merge(data[kind], upload.getvalue())
         except INPUT_ERRORS as error:
             st.error(f"{upload.name} could not be added: {error}")
             return None
@@ -297,19 +293,15 @@ def _plain_inputs(source: str) -> tuple[bytes, bytes, str] | None:
         st.download_button("Download outcome template", outcome_template_csv(),
                            "caplife_rul_outcomes_template.csv", mime="text/csv")
     st.caption("Uploads are processed on the app server and are not stored unless you sign in and save them.")
+    if measurements is None or outcomes is None:
+        return None
     for upload in (measurements, outcomes):
-        if upload is not None and upload.size > 8 * 1024 * 1024:
+        if upload.size > 8 * 1024 * 1024:
             st.error(f"{upload.name} exceeds the 8 MB limit.")
             return None
-    matched = {}
-    for kind, upload, place in (("measurements", measurements, left), ("outcomes", outcomes, right)):
-        if upload is not None:
-            with place:
-                matched[kind] = matched_file(upload.name, upload.getvalue(), kind, f"caplife_rul_{kind}")
-    if measurements is None or outcomes is None or None in matched.values():
-        return None
-    save_controls("train_rul", matched, measurements.name.rsplit(".", 1)[0], "caplife_rul")
-    return matched["measurements"], matched["outcomes"], f"{measurements.name} and {outcomes.name}"
+    save_controls("train_rul", {"measurements": measurements.getvalue(), "outcomes": outcomes.getvalue()},
+                  measurements.name.rsplit(".", 1)[0], "caplife_rul")
+    return measurements.getvalue(), outcomes.getvalue(), f"{measurements.name} and {outcomes.name}"
 
 
 def _limit_inputs(measured: tuple[str, ...]) -> dict:
