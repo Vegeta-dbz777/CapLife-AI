@@ -241,8 +241,8 @@ def test_each_chart_zooms_on_its_own_and_resets():
     device = app.selectbox(key="caplife_six_device").value
     history = f"caplife_six_zoom_{device}_history_Capacitance_uF"
     rul = f"caplife_six_zoom_{device}_rul"
-    # The drag selection is named zoom_0, then zoom_1 after a zoom (a fresh, empty one), and so on.
-    drag = lambda start, stop, n=0: {"selection": {f"zoom_{n}": {"Hours": [start, stop]}, "reset": []}}
+    # The drag selection keeps one name, "zoom", so the chart stays the same chart (and in full screen) after a zoom.
+    drag = lambda start, stop: {"selection": {"zoom": {"Hours": [start, stop]}, "reset": []}}
 
     def domains(spec):
         found = [spec.get("encoding", {}).get("x", {}).get("scale", {}).get("domain")]
@@ -260,15 +260,24 @@ def test_each_chart_zooms_on_its_own_and_resets():
     assert [2000.0, 9000.0] in domains(chart(2, 0))
     assert {b.key for b in app.button if b.key and b.key.startswith("caplife_six_zoom_")} == \
         {f"{history}_reset", f"{rul}_reset"}
-    app.session_state[rul] = {"selection": {"zoom_1": {}, "reset": []}}  # a click or tap: the zoom stays
+    app.session_state[rul] = {"selection": {"zoom": {}, "reset": []}}  # a click or tap: the zoom stays
     app.run()
     assert [2000.0, 9000.0] in domains(chart(2, 0))
-    app.session_state[rul] = drag(3000.0, 6000.0, 1)  # zoom again, inside the zoom
+    app.session_state[rul] = drag(3000.0, 6000.0)  # zoom again, inside the zoom
     app.run()
     assert [3000.0, 6000.0] in domains(chart(2, 0))
-    app.session_state[rul] = {"selection": {"zoom_2": {}, "reset": [{"Hours": 4500.0}]}}  # a double-click
+    app.session_state[rul] = {"selection": {"zoom": {"Hours": [3000.0, 6000.0]}, "reset": [{"Hours": 4500.0}]}}
+    app.run()  # a double-click, with the last drag's selection still there
     app.run()
     assert [3000.0, 6000.0] not in domains(chart(2, 0))
+    app.session_state[rul] = drag(3000.0, 6000.0)  # the same hours dragged again still zoom
+    app.run()
+    assert [3000.0, 6000.0] not in domains(chart(2, 0))  # (unchanged selection: no new drag yet)
+    app.session_state[rul] = {"selection": {"zoom": {}, "reset": [{"Hours": 4500.0}]}}
+    app.run()
+    app.session_state[rul] = drag(3000.0, 6000.0)
+    app.run()
+    assert [3000.0, 6000.0] in domains(chart(2, 0))
     app.button(key=f"{history}_reset").click().run()  # Reset zoom by the title
     assert [1000.0, 5000.0] not in domains(chart(0, 0))
 
@@ -412,3 +421,25 @@ def test_train_the_ai_offers_only_your_own_data():
     returning.run()
     assert not returning.exception, returning.exception
     assert returning.radio(key="caplife_rul_source").value == "Upload my data"
+
+
+def test_removing_a_file_with_its_cross_forgets_it_and_stays_on_the_page():
+    app = open_workspace("Monitor and Predict")
+    upload_example(app)
+    assert metric(app, "Capacitors") == "12"
+    app.get("file_uploader")[0].clear().run()  # the × on the uploaded file
+    assert not app.exception, app.exception
+    assert app.sidebar.radio(key=MAIN_KEY).value == MONITOR
+    assert not app.metric and not any("uploaded earlier" in c.value for c in app.caption)
+
+
+def test_the_page_is_kept_in_the_web_address():
+    app = AppTest.from_file(APP, default_timeout=120)
+    app.query_params["workspace"] = "train"  # e.g. after a refresh, or the app restarting
+    app.run()
+    assert not app.exception, app.exception
+    assert app.header[0].value == "Train The AI"
+    app.sidebar.radio(key=MAIN_KEY).set_value(MONITOR).run()
+    assert app.query_params["workspace"] == ["monitor"] or app.query_params["workspace"] == "monitor"
+    app.sidebar.button(key="caplife_brand_home").click().run()
+    assert "workspace" not in app.query_params
