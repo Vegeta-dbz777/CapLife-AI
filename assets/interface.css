@@ -978,3 +978,8 @@
 [class*="st-key-caplife_home_card_"] [data-testid="stBaseButton-primary"]:focus-visible {
   outline-color: var(--cl-ws-ink);
 }
+
+/* Zoomable charts: the dashed box left by the last drag stays after a zoom and is drawn on top of everything, so it
+   lets the mouse through: the points under it still show their pop-ups. A new drag still zooms. */
+[data-testid="stVegaLiteChart"] g.zoom_brush,
+[data-testid="stVegaLiteChart"] g.zoom_brush path { pointer-events: none; }
