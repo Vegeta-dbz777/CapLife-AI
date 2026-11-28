@@ -42,6 +42,7 @@ WORKFLOWS = {
     MY_DATA_WORKFLOW: "My Data",
 }
 MAIN_KEY = "caplife_workflow_v07"
+SLUGS = {MONITOR_WORKFLOW: "monitor", TRAIN_WORKFLOW: "train", MY_DATA_WORKFLOW: "my-data"}  # in the web address
 
 st.set_page_config(
     page_title="CapLife AI | Capacitor health and remaining life",
@@ -67,11 +68,19 @@ def _open(workflow: str | None) -> None:
 with st.sidebar:
     st.button("CapLife AI", key="caplife_brand_home", on_click=_open, args=(None,), help="Home")
     st.html(ASSETS / "theme-switch.html", unsafe_allow_javascript=True)
-    st.session_state.setdefault(MAIN_KEY, None)  # nothing chosen: Home
+    # The page is also in the web address (?workspace=monitor), so a refresh, or the browser reconnecting to a fresh
+    # session after the app restarts, comes back to the same page instead of Home.
+    if MAIN_KEY not in st.session_state:
+        st.session_state[MAIN_KEY] = {slug: value for value, slug in SLUGS.items()}.get(st.query_params.get("workspace"))
     if st.session_state[MAIN_KEY] not in (None, *WORKFLOWS):  # a page from an earlier version
         st.session_state[MAIN_KEY] = None
     st.radio("Workspace", tuple(WORKFLOWS), format_func=WORKFLOWS.__getitem__, key=MAIN_KEY)
     workflow = st.session_state[MAIN_KEY] or HOME_WORKFLOW
+    if st.query_params.get("workspace") != SLUGS.get(st.session_state[MAIN_KEY]):
+        if st.session_state[MAIN_KEY] in SLUGS:
+            st.query_params["workspace"] = SLUGS[st.session_state[MAIN_KEY]]
+        else:
+            st.query_params.pop("workspace", None)
     # Arriving on a page from another one: uploaders start empty and use the file kept for them.
     if st.session_state.get("caplife_shown_page") != workflow:
         st.session_state["caplife_shown_page"] = workflow

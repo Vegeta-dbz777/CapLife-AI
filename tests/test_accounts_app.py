@@ -388,7 +388,21 @@ def test_choosing_a_trained_model_signed_out_asks_to_sign_in(database, monkeypat
     app.radio(key="caplife_six_model_source").set_value("My trained model").run()
     assert not app.exception, app.exception
     assert any("Sign in (top right) to use the models you trained" in i.value for i in app.info)
-    assert app.session_state["caplife_six_model_key"] == "built-in"
+    # No analysis from the built-in model in its place.
+    assert not app.metric and not any("Fleet overview" in str(h.value) for h in app.subheader)
+
+
+def test_choosing_a_trained_model_with_none_saved_shows_no_analysis(database, monkeypatch):
+    monkeypatch.setattr(accounts, "current_user", lambda: ALICE)
+    app = open_monitor(run_app())
+    capacitors = lambda: next((m.value for m in app.metric if m.label == "Capacitors"), None)
+    assert capacitors() == "12"  # the built-in model's analysis
+    app.radio(key="caplife_six_model_source").set_value("My trained model").run()
+    assert not app.exception, app.exception
+    assert any("You have no trained models yet" in i.value for i in app.info)
+    assert not app.metric
+    app.radio(key="caplife_six_model_source").set_value("Built-in model").run()
+    assert capacitors() == "12"
 
 
 def test_an_app_update_gets_a_fresh_store(database, monkeypatch):

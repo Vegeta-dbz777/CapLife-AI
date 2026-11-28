@@ -33,14 +33,21 @@ def kept_file_uploader(label: str, key: str, types=UPLOAD_TYPES) -> KeptFile | N
     browser shows an empty uploader, and it may report that as the file being removed. So the file is
     kept here, and the uploader gets a fresh key on every visit to the page. Back on the page the
     uploader is empty and the kept file is used, with a note and a Remove button; uploading another
-    file replaces it."""
-    store = f"{key}_kept"
-    upload = st.file_uploader(label, type=types, key=f"{key}_{st.session_state.get(PAGE_VISIT, 0)}")
+    file replaces it. Removing the file with the uploader's own × forgets it too."""
+    store, live = f"{key}_kept", f"{key}_live"
+    visit = st.session_state.get(PAGE_VISIT, 0)
+    upload = st.file_uploader(label, type=types, key=f"{key}_{visit}")
     if upload is not None:
         kept = st.session_state.get(store)
         if kept is None or kept.name != upload.name or kept.size != upload.size:
             st.session_state[store] = KeptFile(upload.name, upload.getvalue())
+        st.session_state[live] = visit  # the file is in this visit's uploader
         return st.session_state[store]
+    if st.session_state.get(live) == visit:
+        # The file was in this visit's uploader and is not any more: the user removed it with its ×.
+        st.session_state.pop(store, None)
+        st.session_state.pop(live, None)
+        return None
     kept = st.session_state.get(store)
     if kept is None:
         return None

@@ -524,11 +524,13 @@ ZOOM_HELP = (" Drag sideways across a chart to zoom in on those hours (again to 
 ZOOM_STATE = "caplife_six_zoom"  # per chart: the hours it is zoomed to, and the last drag and double-click seen
 
 
-_zoom_param = "zoom_0"  # the drag selection's name in the chart being built (set by _zoomable)
+# The drag selection's name. It never changes: Streamlit tells charts apart by their key and selection names, so a
+# new name would make the browser draw a new chart, and one in full screen would leave it.
+_zoom_param = "zoom"
 
 
 def _zoom_state(key: str) -> dict:
-    return st.session_state.setdefault(ZOOM_STATE, {}).setdefault(key, {"hours": None, "round": 0,
+    return st.session_state.setdefault(ZOOM_STATE, {}).setdefault(key, {"hours": None, "picked": None,
                                                                         "reset": None})
 
 
@@ -538,15 +540,17 @@ def _zoom_hours(key: str) -> tuple[float, float] | None:
     nothing: on a phone a tap is how a point's values are read, and it must not undo the zoom."""
     own = _zoom_state(key)
     selection = (st.session_state.get(key) or {}).get("selection") or {}
-    picked = (selection.get(f"zoom_{own['round']}") or {}).get("Hours")
+    picked = (selection.get(_zoom_param) or {}).get("Hours")
     if picked and len(picked) == 2 and picked[1] > picked[0]:
-        # The next drag selection gets a new name, so the chart starts again with no selection: otherwise
-        # the first click of a double-click would clear the kept one, rerun the page and lose the
-        # double-click. The chart keeps its key, so full screen stays open.
-        own.update(hours=(float(picked[0]), float(picked[1])), round=own["round"] + 1)
+        picked = (float(picked[0]), float(picked[1]))
+        # The selection stays after a zoom, so only a new drag (other hours) zooms.
+        if picked != own.get("picked"):
+            own.update(hours=picked, picked=picked)
     reset = json.dumps(selection.get("reset"), sort_keys=True) if selection.get("reset") else None
     if reset and reset != own["reset"]:
         own.update(hours=None, reset=reset)
+    elif not picked:
+        own["picked"] = None  # the selection was cleared: dragging the same hours again zooms again
     return own["hours"]
 
 
@@ -624,20 +628,18 @@ def _zoomable(build, key: str, charts: list, index: int) -> None:
     and the chart keeps its key, so it stays open in full screen. While zoomed, Reset zoom sits right
     after the caption, outside the chart. ``build(hours)`` returns (caption, chart); the chart as shown is
     kept in ``charts[index]`` for the PDF report."""
-    global _zoom_param
     hours = _zoom_hours(key)
-    _zoom_param = f"zoom_{_zoom_state(key)['round']}"
     restart_names()
     caption, chart = build(hours)
     charts[index] = (caption, chart)
+    # The row above the chart is always there, zoomed or not: if it appeared only once zoomed, the chart would move
+    # down one place on the page, the browser would draw it anew, and a chart in full screen would leave it.
+    row = st.container(horizontal=True, vertical_alignment="center", gap="small", key=f"{key}_row")
+    if caption:
+        row.caption(caption, width="content")
     if hours:
-        row = st.container(horizontal=True, vertical_alignment="center", gap="small")
-        if caption:
-            row.caption(caption, width="content")
         row.button("Reset zoom", icon=":material/zoom_out:", type="tertiary", key=f"{key}_reset",
                    on_click=_reset_zoom, args=(key,), help=f"Zoomed in on {hours[0]:,.0f} – {hours[1]:,.0f} h.")
-    elif caption:
-        st.caption(caption)
     st.altair_chart(chart, width="stretch", on_select="rerun", selection_mode=[_zoom_param, "reset"], key=key)
 
 
@@ -1455,11 +1457,13 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series
     return boxes, badges
 
 
-def _model_choice() -> dict | None:
-    """Which model the page uses. Returns the chosen trained model's description, or None for the built-in one.
+NO_MODEL = False  # "My trained model" is chosen but none can be used: the page shows no analysis
 
-    Offered to everyone, like My saved datasets: a signed-out visitor who picks a trained model is asked to sign
-    in, and the page keeps using the built-in model until a usable trained model is chosen."""
+
+def _model_choice() -> dict | None | bool:
+    """Which model the page uses: the chosen trained model's description, None for the built-in one, or
+    ``NO_MODEL`` when "My trained model" is chosen but there is none to use (signed out, none saved, or saved by
+    another version). Then the page says why and shows no analysis, rather than quietly using the built-in model."""
     from caplife import accounts
     from caplife.fine_tune import describe
     from caplife.storage import MODEL_KIND
@@ -1473,18 +1477,18 @@ def _model_choice() -> dict | None:
         return None
     user = accounts.current_user()
     if user is None:
-        st.info("Sign in (top right) to use the models you trained on Train The AI. Until then, the page uses the "
-                "built-in model.")
-        return None
+        st.info("Sign in (top right) to use the models you trained on Train The AI, or choose **Built-in model**.")
+        return NO_MODEL
     data_store = accounts.store()
     if data_store is None:
-        st.info("Saving is not set up on this deployment yet, so the page uses the built-in model.")
-        return None
+        st.info("Saving is not set up on this deployment yet, so there are no trained models. Choose "
+                "**Built-in model**.")
+        return NO_MODEL
     saved = data_store.list(user["id"], MODEL_KIND)
     if saved.empty:
-        st.info("You have no trained models yet. Train one on **Train The AI** and save it once it passes its test. "
-                "Until then, the page uses the built-in model.")
-        return None
+        st.info("You have no trained models yet. Train one on **Train The AI** and save it once it passes its test, "
+                "or choose **Built-in model**.")
+        return NO_MODEL
     timezone = accounts.viewer_timezone()
     labels = {int(row.id): f"{row.name} · {accounts.local_time(row.created_at, timezone)}"
               for row in saved.itertuples(index=False)}
@@ -1495,11 +1499,11 @@ def _model_choice() -> dict | None:
         info = describe(accounts._load_cached(accounts.storage_url(), user["id"], chosen))
     except accounts.StorageError as error:
         st.error(str(error))
-        return None
+        return NO_MODEL
     if not info["usable"]:
         st.warning(f"“{names[chosen]}” was saved by a different version of CapLife. Train it again on Train The AI "
-                   "to use it; until then, the page uses the built-in model.")
-        return None
+                   "to use it, or choose another model.")
+        return NO_MODEL
     st.session_state[MODEL_KEY] = f"trained:{user['id']}:{chosen}"
     return {**info, "name": names[chosen]}
 
@@ -1517,6 +1521,8 @@ def render() -> None:
         return
     measurements, label = loaded
     trained = _model_choice()
+    if trained is NO_MODEL:
+        return
     devices = sorted(measurements["Cap_ID"].astype(str).unique())
     all_limits = _device_limits(devices)
     planned = _device_conditions(devices)
