@@ -233,7 +233,8 @@ def _load() -> tuple[pd.DataFrame, str] | None:
         st.session_state.pop("caplife_six_source", None)
     source = st.radio("Data", (UPLOAD, SAVED), horizontal=True, key="caplife_six_source", persist_state="session",
                       help="Upload a measurement file, or open one you saved to your account.")
-    template = pd.DataFrame(columns=["Cap_ID", "Hours", *SIGNALS, *CONDITION_COLUMNS]).to_csv(index=False)
+    from caplife.rul_workflow import TEMPLATE_HELP, TEMPLATE_READINGS
+    template = TEMPLATE_READINGS.loc[:, ["Cap_ID", "Hours", *SIGNALS, *CONDITION_COLUMNS]].to_csv(index=False)
     if source == SAVED:
         picked = saved_picker("six_parameter", "caplife_six")
         if picked is None:
@@ -241,7 +242,8 @@ def _load() -> tuple[pd.DataFrame, str] | None:
         files, name = picked
         return _parse(files["measurements"], name, save=False)
     upload = kept_file_uploader("Measurement file (CSV or Excel)", key="caplife_six_upload")
-    st.download_button("Download CSV template", template, "caplife_six_parameter_template.csv", mime="text/csv")
+    st.download_button("Download CSV template", template, "caplife_six_parameter_template.csv", mime="text/csv",
+                       help=TEMPLATE_HELP)
     st.caption("Uploads are processed on the app server and are not stored unless you sign in and save them.")
     if upload is None:
         return None

@@ -25,7 +25,7 @@ from caplife.versioning import code_version
 from caplife.rul_workflow import (
     MAX_CENSOR_CONTRADICTIONS, MIN_CALIBRATION_DEVICES, MIN_TEST_COVERAGE, MIN_TEST_DEVICES,
     MIN_TEST_FAILURES, MIN_TRAINING_DEVICES, SPLIT_BY_DEVICE, SPLIT_BY_EXPERIMENT, SPLIT_ROTATE,
-    TRAINING_RANGE_MARGIN, measurement_template_csv, outcome_template_csv, read_outcomes,
+    TEMPLATE_HELP, TRAINING_RANGE_MARGIN, measurement_template_csv, outcome_template_csv, read_outcomes,
     run_rul_workflow,
 )
 
@@ -287,11 +287,15 @@ def _plain_inputs(source: str) -> tuple[bytes, bytes, str] | None:
     with left:
         measurements = kept_file_uploader("Measurement history (CSV or Excel)", key="caplife_rul_measurements")
         st.download_button("Download measurement template", measurement_template_csv(),
-                           "caplife_rul_measurements_template.csv", mime="text/csv")
+                           "caplife_rul_measurements_template.csv", mime="text/csv", help=TEMPLATE_HELP)
     with right:
         outcomes = kept_file_uploader("Outcomes (CSV or Excel)", key="caplife_rul_outcomes")
         st.download_button("Download outcome template", outcome_template_csv(),
-                           "caplife_rul_outcomes_template.csv", mime="text/csv")
+                           "caplife_rul_outcomes_template.csv", mime="text/csv",
+                           help="Two example outcomes: EXAMPLE-01 was found failed between its checks at 1,900 and "
+                                "2,000 h; EXAMPLE-02 was still working at its last check, so Failure_by_h is left "
+                                "blank. Failure_mode is optional: limit (a parameter reached its limit) or sudden "
+                                "(open circuit, short, vent). Replace them with your own capacitors' outcomes.")
     st.caption("Uploads are processed on the app server and are not stored unless you sign in and save them.")
     if measurements is None or outcomes is None:
         return None

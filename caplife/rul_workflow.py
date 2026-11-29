@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -233,12 +234,27 @@ MEASUREMENT_TEMPLATE_COLUMNS = ("Cap_ID", "Hours", *SIGNALS, "ESR_Test_Hz", "ESR
                                 "Voltage_V", "Rated_V", "Ripple_A", "Rated_Ripple_A", "Ripple_Hz")
 
 
+# Two example capacitors from a 105 °C oven test, checked every 100 h, to show the format: EXAMPLE-01 failed between
+# its checks at 1,900 and 2,000 h, EXAMPLE-02 is still working at 2,000 h. Units: µF, Ω, µA, µm, mL (at 0 °C, 1 atm),
+# absolute kPa, °C, V, A and Hz. Simulated readings, like the practice files.
+TEMPLATE_READINGS = pd.read_csv(Path(__file__).with_name("template_readings.csv"))
+TEMPLATE_HELP = ("The template holds two example capacitors to show the format and units. Replace them with your own "
+                 "readings: one row per capacitor per check.")
+
+
 def measurement_template_csv() -> str:
-    return pd.DataFrame(columns=MEASUREMENT_TEMPLATE_COLUMNS).to_csv(index=False)
+    return TEMPLATE_READINGS.loc[:, list(MEASUREMENT_TEMPLATE_COLUMNS)].to_csv(index=False)
 
 
 def outcome_template_csv() -> str:
-    return pd.DataFrame(columns=[*OUTCOME_COLUMNS, *OPTIONAL_OUTCOME_COLUMNS]).to_csv(index=False)
+    """EXAMPLE-01 was found failed between its checks at 1,900 and 2,000 h; EXAMPLE-02 was still working at its last
+    check (blank Failure_by_h and Failure_mode). Failure_mode is optional: limit (a parameter reached its limit) or
+    sudden (open circuit, short, vent)."""
+    return pd.DataFrame({
+        "Cap_ID": ["EXAMPLE-01", "EXAMPLE-02"], "Experiment_ID": ["EXP-1", "EXP-1"],
+        "Endpoint": ["Capacitance loss of 20% or more"] * 2, "Last_alive_h": [1900, 2000], "Failure_by_h": [2000, ""],
+        "Failure_mode": ["limit", ""],
+    }).loc[:, [*OUTCOME_COLUMNS, *OPTIONAL_OUTCOME_COLUMNS]].to_csv(index=False)
 
 
 def read_outcomes(payload: bytes, time_unit: str = "hours") -> pd.DataFrame:

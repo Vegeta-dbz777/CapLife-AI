@@ -108,6 +108,20 @@ def test_outcome_template_round_trips_blank_failure_ages():
     assert frame.loc[0, "Cap_ID"] == "NA" and frame.loc[0, "Failure_by_h"] == ""
 
 
+def test_the_templates_hold_two_example_capacitors_that_read_cleanly():
+    from caplife.file_reader import read_measurement_file
+    from caplife.real_data import validate_real_measurements
+    from caplife.rul_workflow import measurement_template_csv
+    readings, _ = read_measurement_file(measurement_template_csv().encode(), "template.csv")
+    readings = validate_real_measurements(readings)
+    assert sorted(readings["Cap_ID"].unique()) == ["EXAMPLE-01", "EXAMPLE-02"]
+    outcomes = read_outcomes(outcome_template_csv().encode())
+    last = readings.groupby("Cap_ID")["Hours"].max()
+    for row in outcomes.itertuples():  # each outcome matches its capacitor's last reading
+        assert float(row.Last_alive_h) == last[row.Cap_ID]
+    assert outcomes.set_index("Cap_ID").loc["EXAMPLE-02", "Failure_by_h"] == ""
+
+
 def test_fewer_parameters_train_on_the_ones_every_capacitor_has(example):
     measurements, outcomes = example
     three = measurements[["Cap_ID", "Hours", "Capacitance_uF", "ESR_ohm", "Leakage_uA"]]
