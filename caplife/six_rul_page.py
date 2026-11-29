@@ -81,6 +81,8 @@ def _limit_text(signal: str, limits: dict | None = None) -> str:
 TEAL, ORANGE, GREY = "#2f9e8f", "#d9822b", "#8a9a9a"
 DIVIDER = "#9fb0bd"  # the latest reading: measured to the left, forecast to the right
 PURPLE = "#8e6bd8"
+ACTUAL = "#e0457b"  # a capacitor's actual failure age, when the file records it
+ACTUAL_FAILURE = "Actual_failure_h"
 GOLD = "#d9a514"  # changed operating conditions (opposite purple, which is the recorded-conditions forecast)  # forecasts: distinct from measured readings (teal) and limits (orange) in both themes
 INPUT_ERRORS = (RealDataValidationError, ValueError, pd.errors.ParserError,
                 pd.errors.EmptyDataError, UnicodeError)
@@ -234,7 +236,8 @@ def _load() -> tuple[pd.DataFrame, str] | None:
     source = st.radio("Data", (UPLOAD, SAVED), horizontal=True, key="caplife_six_source", persist_state="session",
                       help="Upload a measurement file, or open one you saved to your account.")
     from caplife.rul_workflow import TEMPLATE_HELP, TEMPLATE_READINGS
-    template = TEMPLATE_READINGS.loc[:, ["Cap_ID", "Hours", *SIGNALS, *CONDITION_COLUMNS]].to_csv(index=False)
+    template = TEMPLATE_READINGS.loc[:, ["Cap_ID", "Hours", *SIGNALS, *CONDITION_COLUMNS]].assign(
+        **{ACTUAL_FAILURE: ""}).to_csv(index=False)
     if source == SAVED:
         picked = saved_picker("six_parameter", "caplife_six")
         if picked is None:
@@ -243,7 +246,9 @@ def _load() -> tuple[pd.DataFrame, str] | None:
         return _parse(files["measurements"], name, save=False)
     upload = kept_file_uploader("Measurement file (CSV or Excel)", key="caplife_six_upload")
     st.download_button("Download CSV template", template, "caplife_six_parameter_template.csv", mime="text/csv",
-                       help=TEMPLATE_HELP)
+                       help=TEMPLATE_HELP + " Actual_failure_h is optional: for a capacitor that has already "
+                                            "failed, the age it failed at, on its rows. The app then checks its "
+                                            "prediction against it. Leave it blank otherwise.")
     st.caption("Uploads are processed on the app server and are not stored unless you sign in and save them.")
     if upload is None:
         return None
@@ -258,6 +263,7 @@ def _parse(payload: bytes, label: str, save: bool,
     try:
         raw, notes = read_measurement_file(payload, label, *settings)
         readings = validate_real_measurements(raw)
+        failures = _actual_failures(raw)
     except INPUT_ERRORS as error:
         st.error(f"The file could not be used: {error}")
         return None
@@ -302,7 +308,29 @@ def _parse(payload: bytes, label: str, save: bool,
         return None
     combined = pd.concat(kept, ignore_index=True)
     recorded = conditions.recorded_columns(combined)  # operating conditions go to the model as well
-    return combined.loc[:, ["Cap_ID", "Hours", *present, *recorded]], label
+    combined = combined.loc[:, ["Cap_ID", "Hours", *present, *recorded]]
+    if failures:
+        combined[ACTUAL_FAILURE] = combined["Cap_ID"].astype(str).map(failures)
+    return combined, label
+
+
+def _actual_failures(raw: pd.DataFrame) -> dict[str, float]:
+    """Each capacitor's actual failure age from the optional Actual_failure_h column (blank where unknown)."""
+    if ACTUAL_FAILURE not in raw or raw[ACTUAL_FAILURE].isna().all():
+        return {}
+    failures = {}
+    for device, group in raw.assign(Cap_ID=raw["Cap_ID"].astype(str).str.strip()).groupby("Cap_ID", sort=True):
+        given = group[ACTUAL_FAILURE].dropna().unique()
+        if len(given) == 0:
+            continue
+        if len(given) > 1:
+            raise RealDataValidationError(f"{device}: Actual_failure_h must be the same on every row of a capacitor "
+                                          f"(found {', '.join(f'{value:g}' for value in given[:3])}).")
+        if given[0] < group["Hours"].max():
+            raise RealDataValidationError(f"{device}: Actual_failure_h ({given[0]:,.0f} h) is before its last reading "
+                                          f"({group['Hours'].max():,.0f} h).")
+        failures[str(device)] = float(given[0])
+    return failures
 
 
 @st.cache_data(show_spinner="Assessing capacitors…", max_entries=8)
@@ -399,7 +427,25 @@ def _limit_boxes(limits: dict, measured: tuple[str, ...]) -> list[tuple[str, str
             for signal in SIGNALS]
 
 
-def _fleet_table(results: dict) -> pd.DataFrame:
+LIMIT_MET = "Limit already met"  # no prediction to check: a limit was met by the latest reading
+
+
+def _failure_check(actual: float | None, last: pd.Series) -> str:
+    """Whether a capacitor's actual failure age fell inside the 80% range of its predicted failure age (as
+    predicted at its latest reading), and if not, by how many hours it missed."""
+    if actual is None or pd.isna(actual):
+        return ""
+    if bool(last["End_of_life_reached"]):
+        return LIMIT_MET
+    low, high = last["Hours"] + last["RUL_low_h"], last["Hours"] + last["RUL_high_h"]
+    if actual > high:
+        return f"Outside: {actual - high:,.0f} h after"
+    if actual < low:
+        return f"Outside: {low - actual:,.0f} h before"
+    return "Inside"
+
+
+def _fleet_table(results: dict, actual: dict | None = None) -> pd.DataFrame:
     rows = []
     for device, (_, assessment) in results.items():
         last = assessment.iloc[-1]
@@ -416,6 +462,9 @@ def _fleet_table(results: dict) -> pd.DataFrame:
                                               if has_rul else f"Needs {MIN_READINGS} readings"),
             "Predicted end-of-life age (h)": last["Hours"] + last["RUL_median_h"] if has_rul else np.nan,
         }
+        if actual:  # the file records actual failure ages: check the predictions against them
+            row["Actual failure age (h)"] = actual.get(str(device), np.nan)
+            row["Actual failure vs 80% range"] = _failure_check(actual.get(str(device)), last) if has_rul else ""
         if "Sudden_failure_chance" in assessment:  # a trained model that learned sudden failures
             chance = last.get("Sudden_failure_chance", np.nan)
             row["Sudden failure (%)"] = 100 * chance if has_rul and pd.notna(chance) else np.nan
@@ -1058,22 +1107,24 @@ LIFE_TIP = [alt.Tooltip("point:N", title="Point"), alt.Tooltip("Hours:Q", title=
             alt.Tooltip("range:N", title="Remaining Useful Life (h)")]
 
 
-def _rul_chart(assessment: pd.DataFrame, true_eol: float | None, changed_now: pd.Series | None = None,
+def _rul_chart(assessment: pd.DataFrame, actual_eol: float | None, changed_now: pd.Series | None = None,
                changed_history: pd.DataFrame | None = None, hours: tuple[float, float] | None = None,
                brush: bool = False) -> alt.Chart:
     """Remaining life predicted at every reading (purple, from the readings available then), and from the
     latest reading a countdown to end of life with its 80% range and end-of-life range, like the parameter
     forecasts. ``assessment`` uses the recorded conditions; with changed ones, ``changed_history`` is the
     prediction at each reading had the capacitor run at them from then on, and ``changed_now`` the one at
-    the latest reading (gold line, countdown and end of life). ``hours`` zooms the chart to those ages (the
+    the latest reading (gold line, countdown and end of life). ``actual_eol``, when the file records it, is
+    the age the capacitor actually failed at: a dotted vertical line saying whether it fell inside the 80%
+    range of the predicted failure age (with the recorded conditions). ``hours`` zooms the chart to those ages (the
     remaining-life axis then fits what is inside), and ``brush`` lets a drag across it select them."""
     data = assessment.dropna(subset=["RUL_median_h"])
     recorded_now = data.iloc[-1]
     latest = float(recorded_now["Hours"])
     nows = {"Recorded": recorded_now, **({"Changed": changed_now} if changed_now is not None else {})}
     right = max(latest + float(now["RUL_high_h"]) for now in nows.values())
-    if true_eol is not None:
-        right = max(right, true_eol)
+    if actual_eol is not None:
+        right = max(right, actual_eol)
     first = float(data["Hours"].min())
     hours_scale = alt.Scale(domain=list(hours) if hours else [first, right * 1.02], nice=False)
     # The top of the remaining-life axis: the highest range end shown (inside the zoomed hours, if any).
@@ -1197,13 +1248,26 @@ def _rul_chart(assessment: pd.DataFrame, true_eol: float | None, changed_now: pd
                 fontWeight="bold", color=colours[name]).encode(
                 x=alt.X("Hours:Q", scale=hours_scale), y=alt.Y("value:Q", scale=scale), text="label:N",
                 tooltip=NO_TOOLTIP))
-    if true_eol is not None:
-        truth = pd.DataFrame({"Hours": np.linspace(first, true_eol, 60)})
-        truth["true"] = np.maximum(true_eol - truth["Hours"], 0)
-        tip = [hour("Hours", "Age (h)"), hour("true", "True remaining life (h)")]
-        layers.append(alt.Chart(truth).mark_line(color=ORANGE, strokeDash=[6, 4], strokeWidth=2).encode(
-            x=x, y=alt.Y("true:Q", scale=scale), tooltip=tip))
-        hovers += _hoverable(truth.iloc[::4], x, alt.Y("true:Q", scale=scale), tip, ORANGE)
+    if actual_eol is not None:
+        low, _, high = ranges["Recorded"]
+        check = _failure_check(actual_eol, recorded_now)
+        actual = pd.DataFrame({"Hours": [actual_eol], "point": ["Actual Failure"],
+                               "failure": [f"{low:,.0f} – {high:,.0f}"],
+                               "result": ["Inside the 80% range" if check == "Inside" else
+                                          "A limit was already met by the latest reading" if check == LIMIT_MET
+                                          else check.replace("Outside: ", "Outside the 80% range, ") + " it"]})
+        actual_tip = [alt.Tooltip("point:N", title="Point"), hour("Hours", "Actual Failure Age (h)"),
+                      alt.Tooltip("failure:N", title="Probable Failure Age (h)"),
+                      alt.Tooltip("result:N", title="Result")]
+        actual_x = alt.X("Hours:Q", scale=hours_scale)
+        layers += [
+            alt.Chart(actual).mark_rule(color=ACTUAL, strokeWidth=2.5, strokeDash=[3, 3]).encode(
+                x=actual_x, tooltip=actual_tip),
+            alt.Chart(actual.assign(value=0.84 * top, label="Actual failure")).mark_text(
+                align="right", baseline="top", dx=-5, color=ACTUAL, fontSize=11, fontWeight="bold").encode(
+                x=actual_x, y=alt.Y("value:Q", scale=scale), text="label:N", tooltip=NO_TOOLTIP),
+        ]
+        hovers += _hoverable_rule(actual, actual_x, actual_tip, ACTUAL)
     reset = _zoom_layers(*hours_scale.domain) if brush else []
     return _clipped(alt.layer(*reset, *layers, *points_over_lines(hovers)).properties(height=320), bool(hours))
 
@@ -1522,6 +1586,10 @@ def render() -> None:
     if loaded is None:
         return
     measurements, label = loaded
+    actual = {}
+    if ACTUAL_FAILURE in measurements:  # kept aside: it checks the predictions and is not a model input
+        actual = measurements.groupby(measurements["Cap_ID"].astype(str))[ACTUAL_FAILURE].first().dropna().to_dict()
+        measurements = measurements.drop(columns=ACTUAL_FAILURE)
     trained = _model_choice()
     if trained is NO_MODEL:
         return
@@ -1529,7 +1597,7 @@ def render() -> None:
     all_limits = _device_limits(devices)
     planned = _device_conditions(devices)
     results = _assess(measurements, all_limits, planned)
-    fleet = _fleet_table(results)
+    fleet = _fleet_table(results, actual)
 
     custom = [device for device in devices if all_limits[device] != full_limits()]
     st.subheader("Fleet overview",
@@ -1539,12 +1607,28 @@ def render() -> None:
     fleet_metrics = [("Capacitors", f"{len(fleet)}"),
                      ("Need attention", f"{int(fleet['Status'].isin(['Watch', 'Critical', 'End of life']).sum())}"),
                      ("Shortest predicted remaining life", _hours(shortest))]
-    cards = st.columns(3)
+    checked = fleet.get("Actual failure vs 80% range", pd.Series(dtype=str))
+    checked = checked.loc[checked.ne("") & checked.ne(LIMIT_MET)]
+    tips = {}
+    if len(checked):  # four cards: shorter titles, so they fit
+        fleet_metrics[2] = ("Shortest remaining life", fleet_metrics[2][1])
+        fleet_metrics.append(("Inside 80% range", f"{int(checked.eq('Inside').sum())} of {len(checked)}"))
+        tips = {"Shortest remaining life": "The shortest predicted remaining life (median) in the fleet.",
+                "Inside 80% range": "Capacitors whose actual failure age (from the file) fell inside the 80% range "
+                                    "of their predicted failure age. An honest 80% range holds about 8 in 10."}
+    cards = st.columns(len(fleet_metrics))
     for card, (name, value) in zip(cards, fleet_metrics):
-        card.metric(name, value)
+        card.metric(name, value, help=tips.get(name))
     config = {"Capacitor": st.column_config.TextColumn(pinned=True),  # stays visible when swiping sideways on a phone
               "Remaining life, median (h)": st.column_config.NumberColumn(format="%.0f"),
               "Predicted end-of-life age (h)": st.column_config.NumberColumn(format="%.0f"),
+              "Actual failure age (h)": st.column_config.NumberColumn(
+                  format="%.0f", help="From the file's Actual_failure_h column."),
+              "Actual failure vs 80% range": st.column_config.TextColumn(
+                  help="Whether the actual failure age fell inside the 80% range of the failure age predicted at "
+                       "the latest reading, and if not, by how many hours it missed. An honest 80% range holds "
+                       f"about 8 failures in 10. {LIMIT_MET}: a limit was already met by the latest reading, "
+                       "so there is no prediction to check."),
               "Latest reading (h)": st.column_config.NumberColumn(format="%.0f"),
               "Overall health (%)": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%"),
               "Temperature (°C)": st.column_config.NumberColumn(format="%.0f", help="Latest core temperature, or "
@@ -1678,7 +1762,7 @@ def render() -> None:
                                      _forecast_charts(readings, forecast, last, limits, zoom, reference,
                                                       zoom_key=f"caplife_six_zoom_{device}_forecast")))
     if assessment["RUL_median_h"].notna().any() if "RUL_median_h" in assessment else False:
-        true_eol = None  # only a simulated capacitor has a known true end of life
+        actual_eol = actual.get(str(device))  # from the file's Actual_failure_h column, when recorded
         changed = recorded_assessment is not None
         st.markdown("##### Remaining-life prediction over time",
                     help="Left of the Latest reading line: the remaining life predicted at each reading, from the "
@@ -1704,7 +1788,7 @@ def render() -> None:
                 history = _changed_history_cached(original, json.dumps(planned[str(device)], sort_keys=True),
                                                   json.dumps(limits, sort_keys=True), code_version(), _model_key())
             rul_assessment, rul_now = (recorded_assessment, last) if changed else (assessment, None)
-            build = lambda hours: ("", _rul_chart(rul_assessment, true_eol, rul_now, history, hours=hours, brush=True))
+            build = lambda hours: ("", _rul_chart(rul_assessment, actual_eol, rul_now, history, hours=hours, brush=True))
             charts = _show_zoomable([(f"caplife_six_zoom_{device}_rul", build)], columns=1)
             sections.append(ChartSection("Remaining-life prediction over time", notes, charts, columns=1))
 

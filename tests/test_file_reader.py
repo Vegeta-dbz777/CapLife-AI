@@ -85,3 +85,10 @@ def test_outcomes_accept_semicolons_decimal_commas_and_days():
     payload = "Cap_ID;Experiment_ID;Endpoint;Last_alive_h;Failure_by_h\nA;E1;C loss 20%;100,5;120\nB;E1;C loss 20%;90;\n"
     frame = read_outcomes(payload.encode(), time_unit="days")
     assert frame["Last_alive_h"].tolist() == ["2412", "2160"] and frame["Failure_by_h"].tolist() == ["2880", ""]
+
+
+def test_actual_failure_ages_are_recognised_and_converted_with_the_time_column():
+    payload = b"Capacitor ID,Time (days),Capacitance (uF),Actual failure\nC1,0,1000,10\nC1,4,990,10\n"
+    frame, notes = read_measurement_file(payload, "lab.csv")
+    assert frame["Actual_failure_h"].tolist() == [240.0, 240.0]
+    assert "Converted time and actual failure ages from days to hours (1 day = 24 h)." in notes

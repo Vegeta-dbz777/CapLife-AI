@@ -68,6 +68,10 @@ ALIASES = {
     "Ripple_Hz": ("Ripple_Hz", "Ripple frequency (Hz)", "Ripple frequency", "Operating frequency (Hz)",
                   "Operating frequency", "Switching frequency (Hz)", "Switching frequency", "Frequency (Hz)",
                   "Ripple_frequency_Hz"),
+    # Optional: the age at which a capacitor actually failed, when known, in the same unit as the time column.
+    "Actual_failure_h": ("Actual_failure_h", "Actual failure (h)", "Actual failure", "Actual failure age (h)",
+                         "Actual failure age", "Failure age (h)", "Failure age", "Failed at (h)", "Failed at",
+                         "Actual EOL (h)", "Actual EOL", "True EOL (h)", "True EOL"),
 }
 TIME_ALIASES = {
     "days": ("Days", "Day", "Time (d)", "Time (days)", "Time_days", "Age (days)", "Age_d", "Age_days"),
@@ -218,7 +222,11 @@ def read_measurement_file(payload: bytes, filename: str | None = None, time_unit
         raise RealDataValidationError(f"Unknown time unit '{unit}'.")
     if unit != "hours":
         frame["Hours"] = frame["Hours"] * TIME_UNITS[unit]
-        notes.append(f"Converted time from {unit} to hours (1 {unit[:-1]} = {TIME_UNITS[unit]:g} h).")
+        also = ""
+        if "Actual_failure_h" in frame:  # recorded in the same unit as the time column
+            frame["Actual_failure_h"] = frame["Actual_failure_h"] * TIME_UNITS[unit]
+            also = " and actual failure ages"
+        notes.append(f"Converted time{also} from {unit} to hours (1 {unit[:-1]} = {TIME_UNITS[unit]:g} h).")
 
     duplicated = frame.duplicated(["Cap_ID", "Hours"], keep="first")
     if duplicated.any():
