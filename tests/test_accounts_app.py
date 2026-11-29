@@ -374,7 +374,7 @@ def test_monitor_and_predict_runs_on_a_chosen_trained_model(database, monkeypatc
     assert view.model == "Lab model (trained on Simulated example)"
     assert app.session_state["caplife_six_model_key"] == f"trained:{ALICE['id']}:{model_id}"
     # Every remaining life on the page now comes from the trained model.
-    column = "Remaining life, median (h)"
+    column = "Probable Remaining Life (h)"
     assert not view.fleet[column].equals(built_in.fleet[column])
     assert any(e.label == "About “Lab model” and how well it did on its test" for e in app.expander)
     # Back to the built-in model, the page is as before.
