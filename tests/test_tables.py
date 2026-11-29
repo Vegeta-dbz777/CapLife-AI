@@ -45,7 +45,7 @@ def test_rendered_tables_carry_centred_columns():
     fleet = next(d for d in app.dataframe if "Capacitor" in d.value.columns)  # after the file's Columns table
     columns = json.loads(fleet.proto.columns)
     assert columns["Capacitor"]["alignment"] == "center" and columns["Capacitor"]["pinned"] is True
-    assert columns["Remaining life, median (h)"]["alignment"] == "center"
+    assert columns["Probable Remaining Life (h)"]["alignment"] == "center"
 
 
 def test_sentence_length_text_wraps_instead_of_being_cut():

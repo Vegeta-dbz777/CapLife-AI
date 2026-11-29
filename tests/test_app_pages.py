@@ -456,6 +456,10 @@ def test_actual_failure_ages_show_on_the_fleet_and_the_remaining_life_chart():
     assert metric(app, "Inside 80% range").endswith(" of 12")
     fleet = app.dataframe[0].value
     assert {"Actual failure age (h)", "Actual failure vs 80% range"} <= set(fleet.columns)
+    order = list(fleet.columns)
+    assert order.index("Predicted end-of-life age (h)") + 1 == order.index("Predicted EOL, 80% range") \
+        == order.index("Actual failure age (h)") - 1
+    assert "Probable Remaining Life (h)" in order and "Remaining life, median (h)" not in order
     assert set(fleet["Status"]) == {"Failed"}  # every capacitor has an actual failure age: all out of service
     assert metric(app, "Need attention") == "0" and metric(app, "Shortest remaining life") == "—"
     assert any("Every capacitor in the file has already failed" in info.value for info in app.info)  # no plan
@@ -476,6 +480,7 @@ def test_only_capacitors_still_in_service_are_planned_for():
     assert not app.exception, app.exception
     fleet, plan = app.dataframe[0].value, app.dataframe[1].value
     assert fleet.set_index("Capacitor").loc[["DEMO_02", "DEMO_04"], "Status"].eq("Failed").all()
+    assert fleet.set_index("Capacitor").drop(["DEMO_02", "DEMO_04"])["Actual failure age (h)"].eq("").all()
     assert set(plan["Capacitor"]) == set(fleet["Capacitor"]) - {"DEMO_02", "DEMO_04"}
     assert metric(app, "Inside 80% range").endswith(" of 2")
     app.selectbox(key="caplife_six_device").set_value("DEMO_02").run()

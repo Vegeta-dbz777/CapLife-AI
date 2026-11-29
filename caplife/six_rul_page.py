@@ -436,6 +436,8 @@ def _limit_boxes(limits: dict, measured: tuple[str, ...]) -> list[tuple[str, str
             for signal in SIGNALS]
 
 
+PROBABLE_LIFE = "Probable Remaining Life (h)"  # the median remaining life
+EOL_RANGE = "Predicted EOL, 80% range"  # the 80% range of the age at end of life
 FAILED = "Failed"  # the file records an actual failure age: out of service, so not planned for
 LIMIT_MET = "Limit already met"  # no prediction to check: a limit was met by the latest reading
 
@@ -468,13 +470,16 @@ def _fleet_table(results: dict, actual: dict | None = None) -> pd.DataFrame:
             "Limiting indicator": last["Limiting_indicator"],
             "Status": FAILED if actual and str(device) in actual else
                       _status(last["Overall_health_pct"], bool(last["End_of_life_reached"])),
-            "Remaining life, median (h)": last["RUL_median_h"] if has_rul else np.nan,
+            PROBABLE_LIFE: last["RUL_median_h"] if has_rul else np.nan,
             "Remaining life, 80% range (h)": (f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f}"
                                               if has_rul else f"Needs {MIN_READINGS} readings"),
             "Predicted end-of-life age (h)": last["Hours"] + last["RUL_median_h"] if has_rul else np.nan,
+            EOL_RANGE: (f"{last['Hours'] + last['RUL_low_h']:,.0f} – {last['Hours'] + last['RUL_high_h']:,.0f}"
+                        if has_rul else ""),
         }
         if actual:  # the file records actual failure ages: check the predictions against them
-            row["Actual failure age (h)"] = actual.get(str(device), np.nan)
+            row["Actual failure age (h)"] = (f"{actual[str(device)]:,.0f}" if str(device) in actual
+                                             else "")  # blank while it is still in service
             row["Actual failure vs 80% range"] = _failure_check(actual.get(str(device)), last) if has_rul else ""
         if "Sudden_failure_chance" in assessment:  # a trained model that learned sudden failures
             chance = last.get("Sudden_failure_chance", np.nan)
@@ -1614,7 +1619,7 @@ def render() -> None:
     st.subheader("Fleet overview",
                  help=f"{label}. Each capacitor is assessed against its own end-of-life limits and operating "
                       "conditions, set under Capacitor detail.")
-    shortest = fleet.loc[fleet["Status"].ne(FAILED), "Remaining life, median (h)"].min()
+    shortest = fleet.loc[fleet["Status"].ne(FAILED), PROBABLE_LIFE].min()
     fleet_metrics = [("Capacitors", f"{len(fleet)}"),
                      ("Need attention", f"{int(fleet['Status'].isin(['Watch', 'Critical', 'End of life']).sum())}"),
                      ("Shortest predicted remaining life", _hours(shortest))]
@@ -1632,13 +1637,17 @@ def render() -> None:
     for card, (name, value) in zip(cards, fleet_metrics):
         card.metric(name, value, help=tips.get(name))
     config = {"Capacitor": st.column_config.TextColumn(pinned=True),  # stays visible when swiping sideways on a phone
-              "Remaining life, median (h)": st.column_config.NumberColumn(format="%.0f"),
+              PROBABLE_LIFE: st.column_config.NumberColumn(
+                  format="%.0f", help="The most likely remaining life (median), from the latest reading."),
               "Predicted end-of-life age (h)": st.column_config.NumberColumn(format="%.0f"),
+              EOL_RANGE: st.column_config.TextColumn(
+                  help="The 80% range of the age at which the capacitor reaches end of life: its latest reading "
+                       "plus the remaining life's 80% range."),
               "Status": st.column_config.TextColumn(
                   help="Good, Watch or Critical by overall health; End of life once a limit is met. Failed: the "
                        "file gives an actual failure age, so the capacitor is out of service."),
-              "Actual failure age (h)": st.column_config.NumberColumn(
-                  format="%.0f", help="From the file's Actual_failure_h column."),
+              "Actual failure age (h)": st.column_config.TextColumn(
+                  help="From the file's Actual_failure_h column; blank for capacitors still in service."),
               "Actual failure vs 80% range": st.column_config.TextColumn(
                   help="Whether the actual failure age fell inside the 80% range of the failure age predicted at "
                        "the latest reading, and if not, by how many hours it missed. An honest 80% range holds "
