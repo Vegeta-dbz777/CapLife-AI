@@ -433,14 +433,14 @@ def test_removing_a_file_with_its_cross_forgets_it_and_stays_on_the_page():
     assert not app.metric and not any("uploaded earlier" in c.value for c in app.caption)
 
 
-def test_the_monitor_template_uploads_as_two_example_capacitors():
+def test_the_monitor_template_uploads_as_one_example_capacitor():
     app = open_workspace("Monitor and Predict")
     from caplife.rul_workflow import TEMPLATE_READINGS
     from caplife.six_rul_page import CONDITION_COLUMNS, SIGNALS
     payload = TEMPLATE_READINGS.loc[:, ["Cap_ID", "Hours", *SIGNALS, *CONDITION_COLUMNS]].to_csv(index=False).encode()
     app.get("file_uploader")[0].upload("template.csv", payload, "text/csv").run()
     assert not app.exception, app.exception
-    assert metric(app, "Capacitors") == "2"
+    assert metric(app, "Capacitors") == "1"
 
 
 def test_the_page_is_kept_in_the_web_address():

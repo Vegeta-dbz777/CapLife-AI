@@ -292,10 +292,11 @@ def _plain_inputs(source: str) -> tuple[bytes, bytes, str] | None:
         outcomes = kept_file_uploader("Outcomes (CSV or Excel)", key="caplife_rul_outcomes")
         st.download_button("Download outcome template", outcome_template_csv(),
                            "caplife_rul_outcomes_template.csv", mime="text/csv",
-                           help="Two example outcomes: EXAMPLE-01 was found failed between its checks at 1,900 and "
-                                "2,000 h; EXAMPLE-02 was still working at its last check, so Failure_by_h is left "
-                                "blank. Failure_mode is optional: limit (a parameter reached its limit) or sudden "
-                                "(open circuit, short, vent). Replace them with your own capacitors' outcomes.")
+                           help="Three example outcomes: EXAMPLE-01 reached its capacitance limit between its checks at "
+                                "1,900 and 2,000 h; EXAMPLE-02 failed suddenly (open circuit) between 1,400 and "
+                                "1,500 h; EXAMPLE-03 was still working at its last check, so Failure_by_h is left "
+                                "blank. Failure_mode is optional: limit or sudden. Replace them with one row per "
+                                "capacitor of your own.")
     st.caption("Uploads are processed on the app server and are not stored unless you sign in and save them.")
     if measurements is None or outcomes is None:
         return None

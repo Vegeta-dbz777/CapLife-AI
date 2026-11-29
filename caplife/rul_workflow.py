@@ -234,12 +234,19 @@ MEASUREMENT_TEMPLATE_COLUMNS = ("Cap_ID", "Hours", *SIGNALS, "ESR_Test_Hz", "ESR
                                 "Voltage_V", "Rated_V", "Ripple_A", "Rated_Ripple_A", "Ripple_Hz")
 
 
-# Two example capacitors from a 105 °C oven test, checked every 100 h, to show the format: EXAMPLE-01 failed between
-# its checks at 1,900 and 2,000 h, EXAMPLE-02 is still working at 2,000 h. Units: µF, Ω, µA, µm, mL (at 0 °C, 1 atm),
-# absolute kPa, °C, V, A and Hz. Simulated readings, like the practice files.
-TEMPLATE_READINGS = pd.read_csv(Path(__file__).with_name("template_readings.csv"))
-TEMPLATE_HELP = ("The template holds two example capacitors to show the format and units. Replace them with your own "
-                 "readings: one row per capacitor per check.")
+# Three example rows: one capacitor in a 105 °C oven test, checked at 0, 100 and 200 h. Units: µF, Ω, µA, µm,
+# mL (at 0 °C, 1 atm), absolute kPa, °C, V, A and Hz. Simulated readings, like the practice files.
+TEMPLATE_READINGS = pd.DataFrame({
+    "Cap_ID": ["EXAMPLE-01"] * 3, "Hours": [0, 100, 200],
+    "Capacitance_uF": [982.8, 988.9, 976.6], "ESR_ohm": [0.0885, 0.0882, 0.0908], "Leakage_uA": [6.74, 6.53, 7.15],
+    "Case_Expansion_um": [0.0, 0.0, 0.3], "H2_Generated_mL_STP": [0.0, 0.01, 0.02],
+    "Pressure_Abs_kPa": [100.8, 101.7, 102.0], "ESR_Test_Hz": [100000] * 3, "ESR_Test_Temp_C": [25.0] * 3,
+    "Ambient_C": [105.1, 104.7, 104.7], "Core_C": [116.6, 117.4, 116.5], "Voltage_V": [58.4] * 3,
+    "Rated_V": [63.0] * 3, "Ripple_A": [1.951] * 3, "Rated_Ripple_A": [2.0] * 3, "Ripple_Hz": [120] * 3,
+})
+TEMPLATE_HELP = ("Three example rows: one capacitor checked at 0, 100 and 200 h. Replace them with your own readings, "
+                 "one row per capacitor per check. Check each capacitor regularly through its life: about 12 to 40 "
+                 "checks per lifetime works best.")
 
 
 def measurement_template_csv() -> str:
@@ -247,13 +254,12 @@ def measurement_template_csv() -> str:
 
 
 def outcome_template_csv() -> str:
-    """EXAMPLE-01 was found failed between its checks at 1,900 and 2,000 h; EXAMPLE-02 was still working at its last
-    check (blank Failure_by_h and Failure_mode). Failure_mode is optional: limit (a parameter reached its limit) or
-    sudden (open circuit, short, vent)."""
+    """Three example outcomes: one that reached a limit, one that failed suddenly, one still working (blank
+    Failure_by_h and Failure_mode). Failure_mode is optional: limit or sudden (open circuit, short, vent)."""
     return pd.DataFrame({
-        "Cap_ID": ["EXAMPLE-01", "EXAMPLE-02"], "Experiment_ID": ["EXP-1", "EXP-1"],
-        "Endpoint": ["Capacitance loss of 20% or more"] * 2, "Last_alive_h": [1900, 2000], "Failure_by_h": [2000, ""],
-        "Failure_mode": ["limit", ""],
+        "Cap_ID": ["EXAMPLE-01", "EXAMPLE-02", "EXAMPLE-03"], "Experiment_ID": ["EXP-1"] * 3,
+        "Endpoint": ["Capacitance loss of 20% or more"] * 3,
+        "Last_alive_h": [1900, 1400, 2000], "Failure_by_h": [2000, 1500, ""], "Failure_mode": ["limit", "sudden", ""],
     }).loc[:, [*OUTCOME_COLUMNS, *OPTIONAL_OUTCOME_COLUMNS]].to_csv(index=False)
 
 
