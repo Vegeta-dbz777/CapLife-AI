@@ -1,3 +1,4 @@
+import json
 """Open every workspace of the Streamlit app headlessly and exercise its main actions."""
 from pathlib import Path
 
@@ -441,6 +442,23 @@ def test_the_monitor_template_uploads_as_one_example_capacitor():
     app.get("file_uploader")[0].upload("template.csv", payload, "text/csv").run()
     assert not app.exception, app.exception
     assert metric(app, "Capacitors") == "1"
+
+
+def test_actual_failure_ages_show_on_the_fleet_and_the_remaining_life_chart():
+    from caplife import six_rul_page as page
+    from caplife.six_rul import example_fleet
+    app = open_workspace("Monitor and Predict")
+    measurements, _ = example_fleet()
+    last = measurements.groupby("Cap_ID")["Hours"].transform("max")
+    payload = measurements.assign(Actual_failure_h=last + 400).to_csv(index=False).encode()
+    app.get("file_uploader")[0].upload("tested.csv", payload, "text/csv").run()
+    assert not app.exception, app.exception
+    assert metric(app, "Inside 80% range").endswith(" of 12")
+    fleet = app.dataframe[0].value
+    assert {"Actual failure age (h)", "Actual failure vs 80% range"} <= set(fleet.columns)
+    chart = app.session_state[page.REPORT_VIEW].sections[-1].charts[0][1].to_dict()
+    tips = json.dumps(chart)
+    assert page.ACTUAL in tips and "Actual Failure Age (h)" in tips
 
 
 def test_the_page_is_kept_in_the_web_address():

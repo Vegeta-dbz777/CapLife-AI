@@ -373,3 +373,21 @@ def test_real_capacitor_crossing_is_interpolated_between_readings():
     assert crossing_h(history, 10) == pytest.approx(25.0)
     assert crossing_h(history, 20) is None
     assert trend_h(history, 20) == pytest.approx(20.0)
+
+
+def test_actual_failure_ages_are_checked_against_the_predicted_range():
+    from caplife import six_rul_page as page
+    raw = pd.DataFrame({"Cap_ID": ["A", "A", "B", "B", "C", "C"], "Hours": [0, 100, 0, 100, 0, 100],
+                        "Actual_failure_h": [500, 500, np.nan, np.nan, 300, np.nan]})
+    assert page._actual_failures(raw) == {"A": 500.0, "C": 300.0}  # blank where unknown
+    with pytest.raises(ValueError, match="same on every row"):
+        page._actual_failures(raw.assign(Actual_failure_h=[500, 600, np.nan, np.nan, 300, 300]))
+    with pytest.raises(ValueError, match="before its last reading"):
+        page._actual_failures(raw.assign(Actual_failure_h=[50, 50, np.nan, np.nan, 300, 300]))
+    last = pd.Series({"Hours": 1000.0, "RUL_low_h": 100.0, "RUL_high_h": 300.0, "End_of_life_reached": False})
+    assert page._failure_check(1200.0, last) == "Inside"
+    assert page._failure_check(1307.0, last) == "Outside: 7 h after"
+    assert page._failure_check(1050.0, last) == "Outside: 50 h before"
+    assert page._failure_check(None, last) == ""
+    last["End_of_life_reached"] = True
+    assert page._failure_check(1010.0, last) == page.LIMIT_MET
