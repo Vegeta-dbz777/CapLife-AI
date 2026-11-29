@@ -22,7 +22,7 @@ from caplife.file_reader import read_measurement_file
 from caplife.upload_ui import kept_file_uploader, show_notes
 from caplife.real_data import RealDataValidationError, validate_real_measurements
 from caplife.six_rul import (
-    INDICATOR_LABELS, LIMIT_KEYS, MIN_READINGS, RUL_OFFSET_H, SixRULModel, current_limit_used,
+    INDICATOR_LABELS, LIMIT_KEYS, MIN_READINGS, SixRULModel, current_limit_used,
     full_limits, limit_used, subset_key, value_at_fraction,
 )
 from caplife import operating_conditions as conditions
@@ -123,95 +123,6 @@ def _model() -> SixRULModel:
 # Health is the share of a parameter's allowance to its limit that is still unused. "Good" needs
 # under 30% of it used (for ESR, a rise of under 30% towards the 2x limit); past 60% is "Critical".
 GOOD_HEALTH_PCT, WATCH_HEALTH_PCT = 70, 40
-
-
-PLAN_HORIZON = "caplife_six_plan_horizon"
-CHANCE = "Chance within plan (%)"
-
-
-def _chance_by(horizon: float, low: float, mid: float, high: float) -> float:
-    """Chance that end of life comes within ``horizon`` hours, from the 10th/50th/90th percentiles of remaining
-    life (a normal on the log scale with its own spread below and above the median)."""
-    from scipy.special import ndtr
-    log = lambda hours: np.log(max(float(hours), 0.0) + RUL_OFFSET_H)
-    side = (log(mid) - log(low)) if horizon < mid else (log(high) - log(mid))
-    spread = max(side / 1.2816, 1e-6)
-    return float(ndtr((log(horizon) - log(mid)) / spread))
-
-
-def _maintenance_plan(results: dict, horizon: float) -> pd.DataFrame:
-    """Capacitors that could reach end of life within ``horizon`` operating hours of their latest reading
-    (the early end of their 80% range is inside it), most urgent first; those already at end of life lead."""
-    rows = []
-    for device, (readings, assessment) in results.items():
-        last = assessment.iloc[-1]
-        reached = bool(last["End_of_life_reached"])
-        low, mid, high = (last.get(column, np.nan) for column in ("RUL_low_h", "RUL_median_h", "RUL_high_h"))
-        if not reached and (pd.isna(low) or low > horizon):
-            continue
-        row = {"Capacitor": device, "Status": _status(last["Overall_health_pct"], reached),
-               CHANCE: 100.0 if reached else 100 * _chance_by(horizon, low, mid, high),
-               "Could fail from (h)": 0.0 if reached else low, "Most likely (h)": 0.0 if reached else mid,
-               "Limiting indicator": last["Limiting_indicator"], "Latest reading (h)": last["Hours"]}
-        if "Sudden_failure_chance" in assessment and pd.notna(last.get("Sudden_failure_chance", np.nan)):
-            row["Sudden failure (%)"] = 100 * last["Sudden_failure_chance"]
-        rows.append(row)
-    columns = ["Capacitor", "Status", CHANCE, "Could fail from (h)", "Most likely (h)", "Limiting indicator",
-               "Latest reading (h)"]
-    plan = pd.DataFrame(rows)
-    if plan.empty:
-        return pd.DataFrame(columns=columns)
-    return plan.sort_values([CHANCE, "Could fail from (h)"], ascending=[False, True]).reset_index(drop=True)
-
-
-def _plan_section(results: dict, failed: tuple = ()) -> tuple[pd.DataFrame, float]:
-    """The maintenance planning list of capacitors still in service (``failed`` ones, with an actual failure age
-    in the file, are left out); picking a row opens that capacitor below."""
-    st.subheader("Maintenance planning",
-                 help="Which capacitors could reach end of life soon: those whose 80% range starts within the "
-                      "hours you plan for, counted from each capacitor's latest reading, most likely first. Pick a "
-                      "row to open that capacitor under Capacitor detail.")
-    left, _ = st.columns(2)
-    horizon = float(left.number_input(
-        "Plan for the next … operating hours", min_value=100.0, max_value=1_000_000.0, value=2_000.0, step=500.0,
-        format="%.0f", key=PLAN_HORIZON, persist_state="session",
-        help="Counted from each capacitor's latest reading."))
-    in_service = {device: result for device, result in results.items() if str(device) not in failed}
-    if not in_service:
-        st.info("Every capacitor in the file has already failed (each has an actual failure age), so there is "
-                "nothing to plan.", icon=":material/event_busy:")
-        return _maintenance_plan(in_service, horizon), horizon
-    plan = _maintenance_plan(in_service, horizon)
-    if failed:
-        st.caption(f"Left out {count(len(failed), 'capacitor')} that already failed (the file gives an actual "
-                   "failure age).")
-    if plan.empty:
-        st.success(f"No capacitor is likely to reach end of life within the next {horizon:,.0f} h: every 80% range "
-                   "starts later.", icon=":material/event_available:")
-        return plan, horizon
-
-    def open_capacitor():
-        rows = st.session_state["caplife_six_plan_table"].selection.rows
-        if rows:
-            st.session_state["caplife_six_device"] = plan.iloc[rows[0]]["Capacitor"]
-
-    table(plan, hide_index=True, width="stretch", on_select=open_capacitor, selection_mode="single-row",
-          key="caplife_six_plan_table", column_config={
-              "Capacitor": st.column_config.TextColumn(pinned=True),
-              CHANCE: st.column_config.ProgressColumn(
-                  f"Chance within {horizon:,.0f} h", min_value=0, max_value=100, format="%.0f%%",
-                  help="The chance of reaching end of life within the hours you plan for, from the predicted "
-                       "remaining life and its 80% range."),
-              "Could fail from (h)": st.column_config.NumberColumn(
-                  help="The early end of the 80% range: hours after the latest reading."),
-              "Most likely (h)": st.column_config.NumberColumn(
-                  help="The predicted remaining life (median): hours after the latest reading."),
-              "Sudden failure (%)": st.column_config.NumberColumn(
-                  format="%.0f", help="The chance that a sudden failure, rather than a parameter reaching its "
-                                      "limit, ends the capacitor's life.")})
-    st.download_button("Maintenance plan (CSV)", plan.to_csv(index=False), "caplife_maintenance_plan.csv",
-                       mime="text/csv", icon=":material/download:", key="caplife_six_plan_csv")
-    return plan, horizon
 
 
 def _status(health: float, reached: bool) -> str:
@@ -437,7 +348,7 @@ def _limit_boxes(limits: dict, measured: tuple[str, ...]) -> list[tuple[str, str
 
 
 PROBABLE_LIFE = "Probable Remaining Life (h)"  # the median remaining life
-EOL_RANGE = "Predicted EOL, 80% range"  # the 80% range of the age at end of life
+EOL_RANGE = "Predicted EOL, 80% Range"  # the 80% range of the age at end of life
 FAILED = "Failed"  # the file records an actual failure age: out of service, so not planned for
 LIMIT_MET = "Limit already met"  # no prediction to check: a limit was met by the latest reading
 
@@ -465,30 +376,30 @@ def _fleet_table(results: dict, actual: dict | None = None) -> pd.DataFrame:
         row = {
             "Capacitor": device,
             "Parameters": f"{len(_measured(results[device][0]))} of 6",
-            "Latest reading (h)": last["Hours"],
-            "Overall health (%)": round(last["Overall_health_pct"]),
-            "Limiting indicator": last["Limiting_indicator"],
+            "Latest Reading (h)": last["Hours"],
+            "Overall Health (%)": round(last["Overall_health_pct"]),
+            "Limiting Indicator": last["Limiting_indicator"],
             "Status": FAILED if actual and str(device) in actual else
                       _status(last["Overall_health_pct"], bool(last["End_of_life_reached"])),
             PROBABLE_LIFE: last["RUL_median_h"] if has_rul else np.nan,
-            "Remaining life, 80% range (h)": (f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f}"
+            "Remaining Life, 80% Range (h)": (f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f}"
                                               if has_rul else f"Needs {MIN_READINGS} readings"),
-            "Predicted end-of-life age (h)": last["Hours"] + last["RUL_median_h"] if has_rul else np.nan,
+            "Predicted EOL Age (h)": last["Hours"] + last["RUL_median_h"] if has_rul else np.nan,
             EOL_RANGE: (f"{last['Hours'] + last['RUL_low_h']:,.0f} – {last['Hours'] + last['RUL_high_h']:,.0f}"
                         if has_rul else ""),
         }
         if actual:  # the file records actual failure ages: check the predictions against them
-            row["Actual failure age (h)"] = (f"{actual[str(device)]:,.0f}" if str(device) in actual
+            row["Actual Failure Age (h)"] = (f"{actual[str(device)]:,.0f}" if str(device) in actual
                                              else "")  # blank while it is still in service
-            row["Actual failure vs 80% range"] = _failure_check(actual.get(str(device)), last) if has_rul else ""
+            row["Actual Failure vs 80% Range"] = _failure_check(actual.get(str(device)), last) if has_rul else ""
         if "Sudden_failure_chance" in assessment:  # a trained model that learned sudden failures
             chance = last.get("Sudden_failure_chance", np.nan)
-            row["Sudden failure (%)"] = 100 * chance if has_rul and pd.notna(chance) else np.nan
+            row["Sudden Failure (%)"] = 100 * chance if has_rul and pd.notna(chance) else np.nan
         row.update(conditions.summary_columns(results[device][0]))
         rows.append(row)
     frame = pd.DataFrame(rows)
     # Condition columns only when some capacitor has them.
-    return frame.drop(columns=[column for column in ("Temperature (°C)", "Voltage / rated", "Ripple / rated")
+    return frame.drop(columns=[column for column in ("Temperature (°C)", "Voltage / Rated", "Ripple / Rated")
                                if frame[column].isna().all()])
 
 
@@ -1623,7 +1534,7 @@ def render() -> None:
     fleet_metrics = [("Capacitors", f"{len(fleet)}"),
                      ("Need attention", f"{int(fleet['Status'].isin(['Watch', 'Critical', 'End of life']).sum())}"),
                      ("Shortest predicted remaining life", _hours(shortest))]
-    checked = fleet.get("Actual failure vs 80% range", pd.Series(dtype=str))
+    checked = fleet.get("Actual Failure vs 80% Range", pd.Series(dtype=str))
     checked = checked.loc[checked.ne("") & checked.ne(LIMIT_MET)]
     tips = {}
     if len(checked):  # four cards: shorter titles, so they fit
@@ -1639,27 +1550,27 @@ def render() -> None:
     config = {"Capacitor": st.column_config.TextColumn(pinned=True),  # stays visible when swiping sideways on a phone
               PROBABLE_LIFE: st.column_config.NumberColumn(
                   format="%.0f", help="The most likely remaining life (median), from the latest reading."),
-              "Predicted end-of-life age (h)": st.column_config.NumberColumn(format="%.0f"),
+              "Predicted EOL Age (h)": st.column_config.NumberColumn(format="%.0f"),
               EOL_RANGE: st.column_config.TextColumn(
                   help="The 80% range of the age at which the capacitor reaches end of life: its latest reading "
                        "plus the remaining life's 80% range."),
               "Status": st.column_config.TextColumn(
                   help="Good, Watch or Critical by overall health; End of life once a limit is met. Failed: the "
                        "file gives an actual failure age, so the capacitor is out of service."),
-              "Actual failure age (h)": st.column_config.TextColumn(
+              "Actual Failure Age (h)": st.column_config.TextColumn(
                   help="From the file's Actual_failure_h column; blank for capacitors still in service."),
-              "Actual failure vs 80% range": st.column_config.TextColumn(
+              "Actual Failure vs 80% Range": st.column_config.TextColumn(
                   help="Whether the actual failure age fell inside the 80% range of the failure age predicted at "
                        "the latest reading, and if not, by how many hours it missed. An honest 80% range holds "
                        f"about 8 failures in 10. {LIMIT_MET}: a limit was already met by the latest reading, "
                        "so there is no prediction to check."),
-              "Latest reading (h)": st.column_config.NumberColumn(format="%.0f"),
-              "Overall health (%)": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%"),
+              "Latest Reading (h)": st.column_config.NumberColumn(format="%.0f"),
+              "Overall Health (%)": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%"),
               "Temperature (°C)": st.column_config.NumberColumn(format="%.0f", help="Latest core temperature, or "
                                                                 "ambient where core was not recorded."),
-              "Voltage / rated": st.column_config.NumberColumn(format="%.0f%%"),
-              "Ripple / rated": st.column_config.NumberColumn(format="%.0f%%"),
-              "Sudden failure (%)": st.column_config.NumberColumn(
+              "Voltage / Rated": st.column_config.NumberColumn(format="%.0f%%"),
+              "Ripple / Rated": st.column_config.NumberColumn(format="%.0f%%"),
+              "Sudden Failure (%)": st.column_config.NumberColumn(
                   format="%.0f", help="The chance that a sudden failure (open circuit, short, vent), rather than "
                                       "a parameter reaching its limit, ends the capacitor's life.")}
     table(fleet, hide_index=True, width="stretch", column_config=config)
@@ -1669,7 +1580,6 @@ def render() -> None:
     if fleet_note:
         st.caption(fleet_note)
 
-    plan, horizon = _plan_section(results, tuple(actual))
 
     st.subheader("Capacitor detail")
     device = st.selectbox("Capacitor", list(results), key="caplife_six_device", persist_state="session")
@@ -1699,7 +1609,7 @@ def render() -> None:
         recorded_last = None
     if str(device) in actual:
         say("info", f"**{device} failed at {actual[str(device)]:,.0f} h** (the file's actual failure age), so it is "
-                    "out of service and left out of maintenance planning. Its predictions are shown to check them "
+                    "out of service. Its predictions are shown to check them "
                     "against that age.")
     if bool(last["End_of_life_reached"]):
         say("error", _end_of_life_message(assessment))
@@ -1833,7 +1743,7 @@ def render() -> None:
     view = PageView(source=label, fleet_metrics=fleet_metrics, fleet=fleet, fleet_note=fleet_note, device=str(device),
                     parameter_note=parameter_note, limits=_limit_boxes(limits, measured), conditions=condition_boxes,
                     badges=badges, messages=messages, metrics=metrics, metrics_note=metrics_note,
-                    health_cards=health_cards, sections=sections, plan=plan, plan_horizon=horizon,
+                    health_cards=health_cards, sections=sections,
                     model=f"{trained['name']} (trained on {trained.get('trained_on', 'your data')})" if trained
                     else "Built-in model", disclaimer=TRAINED_DISCLAIMER if trained else DISCLAIMER)
     st.session_state[REPORT_VIEW] = view  # the page as last shown, for the report (and tests)

@@ -356,34 +356,6 @@ def test_train_the_ai_tests_every_experiment_in_turn_by_default():
     assert view.turns is not None and view.split.startswith("Every experiment in turn")
 
 
-def test_maintenance_plan_lists_capacitors_that_could_fail_within_the_hours_planned():
-    import json
-    import caplife.six_rul_page as page
-    from caplife.versioning import code_version
-    measurements, _ = __import__("caplife.six_rul", fromlist=["example_fleet"]).example_fleet()
-    results = page._assess_cached(measurements, json.dumps({}), json.dumps({}), code_version())
-    short, long = page._maintenance_plan(results, 2_000), page._maintenance_plan(results, 30_000)
-    assert set(short["Capacitor"]) <= set(long["Capacitor"]) and len(long) > len(short) > 0
-    # Listed: the 80% range starts within the plan; the most likely first.
-    assert (short["Could fail from (h)"] <= 2_000).all()
-    assert short[page.CHANCE].is_monotonic_decreasing
-    # The chance is 50% at the median and 90% at the top of the 80% range.
-    assert round(page._chance_by(400, 200, 400, 800), 3) == 0.5
-    assert round(page._chance_by(800, 200, 400, 800), 2) == 0.9
-
-
-def test_monitor_and_predict_shows_the_maintenance_plan_and_its_report_copy():
-    app = open_workspace("Monitor and Predict")
-    upload_example(app)
-    assert not app.exception, app.exception
-    assert app.number_input(key="caplife_six_plan_horizon").value == 2_000
-    view = app.session_state["caplife_six_report_view"]
-    assert view.plan_horizon == 2_000 and len(view.plan) > 0
-    app.number_input(key="caplife_six_plan_horizon").set_value(100.0).run()
-    view = app.session_state["caplife_six_report_view"]
-    assert view.plan.empty and any("No capacitor is likely" in s.value for s in app.success)
-
-
 def test_files_are_read_without_a_column_matching_step():
     """Common column-name variants are recognised; a file without a capacitor ID or time column gets a clear error."""
     from caplife.six_rul import example_fleet
@@ -455,20 +427,19 @@ def test_actual_failure_ages_show_on_the_fleet_and_the_remaining_life_chart():
     assert not app.exception, app.exception
     assert metric(app, "Inside 80% range").endswith(" of 12")
     fleet = app.dataframe[0].value
-    assert {"Actual failure age (h)", "Actual failure vs 80% range"} <= set(fleet.columns)
+    assert {"Actual Failure Age (h)", "Actual Failure vs 80% Range"} <= set(fleet.columns)
     order = list(fleet.columns)
-    assert order.index("Predicted end-of-life age (h)") + 1 == order.index("Predicted EOL, 80% range") \
-        == order.index("Actual failure age (h)") - 1
+    assert order.index("Predicted EOL Age (h)") + 1 == order.index("Predicted EOL, 80% Range") \
+        == order.index("Actual Failure Age (h)") - 1
     assert "Probable Remaining Life (h)" in order and "Remaining life, median (h)" not in order
     assert set(fleet["Status"]) == {"Failed"}  # every capacitor has an actual failure age: all out of service
     assert metric(app, "Need attention") == "0" and metric(app, "Shortest remaining life") == "—"
-    assert any("Every capacitor in the file has already failed" in info.value for info in app.info)  # no plan
     chart = app.session_state[page.REPORT_VIEW].sections[-1].charts[0][1].to_dict()
     tips = json.dumps(chart)
     assert page.ACTUAL in tips and "Actual Failure Age (h)" in tips
 
 
-def test_only_capacitors_still_in_service_are_planned_for():
+def test_failed_capacitors_are_marked_failed_and_left_out_of_attention():
     from caplife.six_rul import example_fleet
     app = open_workspace("Monitor and Predict")
     measurements, _ = example_fleet()
@@ -476,12 +447,13 @@ def test_only_capacitors_still_in_service_are_planned_for():
     failed = measurements["Cap_ID"].isin(["DEMO_02", "DEMO_04"])
     payload = measurements.assign(Actual_failure_h=(last + 50).where(failed)).to_csv(index=False).encode()
     app.get("file_uploader")[0].upload("mixed.csv", payload, "text/csv").run()
-    app.number_input(key="caplife_six_plan_horizon").set_value(1_000_000.0).run()  # plan far ahead: everyone due
     assert not app.exception, app.exception
-    fleet, plan = app.dataframe[0].value, app.dataframe[1].value
+    fleet = app.dataframe[0].value
     assert fleet.set_index("Capacitor").loc[["DEMO_02", "DEMO_04"], "Status"].eq("Failed").all()
-    assert fleet.set_index("Capacitor").drop(["DEMO_02", "DEMO_04"])["Actual failure age (h)"].eq("").all()
-    assert set(plan["Capacitor"]) == set(fleet["Capacitor"]) - {"DEMO_02", "DEMO_04"}
+    assert fleet.set_index("Capacitor").drop(["DEMO_02", "DEMO_04"])["Actual Failure Age (h)"].eq("").all()
+    attention = fleet["Status"].isin(["Watch", "Critical", "End of life"]).sum()
+    assert metric(app, "Need attention") == str(attention)  # the failed ones are not counted
+    assert not any("Maintenance planning" in header.value for header in app.subheader)  # no planning section
     assert metric(app, "Inside 80% range").endswith(" of 2")
     app.selectbox(key="caplife_six_device").set_value("DEMO_02").run()
     assert any("DEMO_02 failed at" in message.value for message in app.info)

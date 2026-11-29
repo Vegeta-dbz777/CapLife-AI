@@ -234,8 +234,8 @@ def summary_columns(readings: pd.DataFrame) -> dict:
     derived = condition_values(readings).iloc[-1] if len(readings) else pd.Series(dtype=float)
     core = derived.get("core_temperature", np.nan)
     return {"Temperature (°C)": core if np.isfinite(core) else derived.get("ambient_temperature", np.nan),
-            "Voltage / rated": 100 * derived.get("voltage_ratio", np.nan),
-            "Ripple / rated": 100 * derived.get("ripple_ratio", np.nan)}
+            "Voltage / Rated": 100 * derived.get("voltage_ratio", np.nan),
+            "Ripple / Rated": 100 * derived.get("ripple_ratio", np.nan)}
 
 
 def describe(values: pd.Series) -> str:
