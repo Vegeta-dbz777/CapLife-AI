@@ -456,9 +456,30 @@ def test_actual_failure_ages_show_on_the_fleet_and_the_remaining_life_chart():
     assert metric(app, "Inside 80% range").endswith(" of 12")
     fleet = app.dataframe[0].value
     assert {"Actual failure age (h)", "Actual failure vs 80% range"} <= set(fleet.columns)
+    assert set(fleet["Status"]) == {"Failed"}  # every capacitor has an actual failure age: all out of service
+    assert metric(app, "Need attention") == "0" and metric(app, "Shortest remaining life") == "—"
+    assert any("Every capacitor in the file has already failed" in info.value for info in app.info)  # no plan
     chart = app.session_state[page.REPORT_VIEW].sections[-1].charts[0][1].to_dict()
     tips = json.dumps(chart)
     assert page.ACTUAL in tips and "Actual Failure Age (h)" in tips
+
+
+def test_only_capacitors_still_in_service_are_planned_for():
+    from caplife.six_rul import example_fleet
+    app = open_workspace("Monitor and Predict")
+    measurements, _ = example_fleet()
+    last = measurements.groupby("Cap_ID")["Hours"].transform("max")
+    failed = measurements["Cap_ID"].isin(["DEMO_02", "DEMO_04"])
+    payload = measurements.assign(Actual_failure_h=(last + 50).where(failed)).to_csv(index=False).encode()
+    app.get("file_uploader")[0].upload("mixed.csv", payload, "text/csv").run()
+    app.number_input(key="caplife_six_plan_horizon").set_value(1_000_000.0).run()  # plan far ahead: everyone due
+    assert not app.exception, app.exception
+    fleet, plan = app.dataframe[0].value, app.dataframe[1].value
+    assert fleet.set_index("Capacitor").loc[["DEMO_02", "DEMO_04"], "Status"].eq("Failed").all()
+    assert set(plan["Capacitor"]) == set(fleet["Capacitor"]) - {"DEMO_02", "DEMO_04"}
+    assert metric(app, "Inside 80% range").endswith(" of 2")
+    app.selectbox(key="caplife_six_device").set_value("DEMO_02").run()
+    assert any("DEMO_02 failed at" in message.value for message in app.info)
 
 
 def test_the_page_is_kept_in_the_web_address():

@@ -164,8 +164,9 @@ def _maintenance_plan(results: dict, horizon: float) -> pd.DataFrame:
     return plan.sort_values([CHANCE, "Could fail from (h)"], ascending=[False, True]).reset_index(drop=True)
 
 
-def _plan_section(results: dict) -> tuple[pd.DataFrame, float]:
-    """The maintenance planning list; picking a row opens that capacitor below."""
+def _plan_section(results: dict, failed: tuple = ()) -> tuple[pd.DataFrame, float]:
+    """The maintenance planning list of capacitors still in service (``failed`` ones, with an actual failure age
+    in the file, are left out); picking a row opens that capacitor below."""
     st.subheader("Maintenance planning",
                  help="Which capacitors could reach end of life soon: those whose 80% range starts within the "
                       "hours you plan for, counted from each capacitor's latest reading, most likely first. Pick a "
@@ -175,7 +176,15 @@ def _plan_section(results: dict) -> tuple[pd.DataFrame, float]:
         "Plan for the next … operating hours", min_value=100.0, max_value=1_000_000.0, value=2_000.0, step=500.0,
         format="%.0f", key=PLAN_HORIZON, persist_state="session",
         help="Counted from each capacitor's latest reading."))
-    plan = _maintenance_plan(results, horizon)
+    in_service = {device: result for device, result in results.items() if str(device) not in failed}
+    if not in_service:
+        st.info("Every capacitor in the file has already failed (each has an actual failure age), so there is "
+                "nothing to plan.", icon=":material/event_busy:")
+        return _maintenance_plan(in_service, horizon), horizon
+    plan = _maintenance_plan(in_service, horizon)
+    if failed:
+        st.caption(f"Left out {count(len(failed), 'capacitor')} that already failed (the file gives an actual "
+                   "failure age).")
     if plan.empty:
         st.success(f"No capacitor is likely to reach end of life within the next {horizon:,.0f} h: every 80% range "
                    "starts later.", icon=":material/event_available:")
@@ -427,6 +436,7 @@ def _limit_boxes(limits: dict, measured: tuple[str, ...]) -> list[tuple[str, str
             for signal in SIGNALS]
 
 
+FAILED = "Failed"  # the file records an actual failure age: out of service, so not planned for
 LIMIT_MET = "Limit already met"  # no prediction to check: a limit was met by the latest reading
 
 
@@ -456,7 +466,8 @@ def _fleet_table(results: dict, actual: dict | None = None) -> pd.DataFrame:
             "Latest reading (h)": last["Hours"],
             "Overall health (%)": round(last["Overall_health_pct"]),
             "Limiting indicator": last["Limiting_indicator"],
-            "Status": _status(last["Overall_health_pct"], bool(last["End_of_life_reached"])),
+            "Status": FAILED if actual and str(device) in actual else
+                      _status(last["Overall_health_pct"], bool(last["End_of_life_reached"])),
             "Remaining life, median (h)": last["RUL_median_h"] if has_rul else np.nan,
             "Remaining life, 80% range (h)": (f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f}"
                                               if has_rul else f"Needs {MIN_READINGS} readings"),
@@ -1603,7 +1614,7 @@ def render() -> None:
     st.subheader("Fleet overview",
                  help=f"{label}. Each capacitor is assessed against its own end-of-life limits and operating "
                       "conditions, set under Capacitor detail.")
-    shortest = fleet["Remaining life, median (h)"].min()
+    shortest = fleet.loc[fleet["Status"].ne(FAILED), "Remaining life, median (h)"].min()
     fleet_metrics = [("Capacitors", f"{len(fleet)}"),
                      ("Need attention", f"{int(fleet['Status'].isin(['Watch', 'Critical', 'End of life']).sum())}"),
                      ("Shortest predicted remaining life", _hours(shortest))]
@@ -1613,7 +1624,8 @@ def render() -> None:
     if len(checked):  # four cards: shorter titles, so they fit
         fleet_metrics[2] = ("Shortest remaining life", fleet_metrics[2][1])
         fleet_metrics.append(("Inside 80% range", f"{int(checked.eq('Inside').sum())} of {len(checked)}"))
-        tips = {"Shortest remaining life": "The shortest predicted remaining life (median) in the fleet.",
+        tips = {"Shortest remaining life": "The shortest predicted remaining life (median) among the capacitors "
+                                           "still in service.",
                 "Inside 80% range": "Capacitors whose actual failure age (from the file) fell inside the 80% range "
                                     "of their predicted failure age. An honest 80% range holds about 8 in 10."}
     cards = st.columns(len(fleet_metrics))
@@ -1622,6 +1634,9 @@ def render() -> None:
     config = {"Capacitor": st.column_config.TextColumn(pinned=True),  # stays visible when swiping sideways on a phone
               "Remaining life, median (h)": st.column_config.NumberColumn(format="%.0f"),
               "Predicted end-of-life age (h)": st.column_config.NumberColumn(format="%.0f"),
+              "Status": st.column_config.TextColumn(
+                  help="Good, Watch or Critical by overall health; End of life once a limit is met. Failed: the "
+                       "file gives an actual failure age, so the capacitor is out of service."),
               "Actual failure age (h)": st.column_config.NumberColumn(
                   format="%.0f", help="From the file's Actual_failure_h column."),
               "Actual failure vs 80% range": st.column_config.TextColumn(
@@ -1645,7 +1660,7 @@ def render() -> None:
     if fleet_note:
         st.caption(fleet_note)
 
-    plan, horizon = _plan_section(results)
+    plan, horizon = _plan_section(results, tuple(actual))
 
     st.subheader("Capacitor detail")
     device = st.selectbox("Capacitor", list(results), key="caplife_six_device", persist_state="session")
@@ -1673,6 +1688,10 @@ def render() -> None:
     recorded_last = recorded_assessment.iloc[-1] if recorded_assessment is not None else None
     if recorded_last is not None and pd.isna(recorded_last.get("RUL_median_h")):
         recorded_last = None
+    if str(device) in actual:
+        say("info", f"**{device} failed at {actual[str(device)]:,.0f} h** (the file's actual failure age), so it is "
+                    "out of service and left out of maintenance planning. Its predictions are shown to check them "
+                    "against that age.")
     if bool(last["End_of_life_reached"]):
         say("error", _end_of_life_message(assessment))
     elif "RUL_median_h" not in assessment or pd.isna(last.get("RUL_median_h")):
