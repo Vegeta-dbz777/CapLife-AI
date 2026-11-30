@@ -535,9 +535,7 @@ def render() -> None:
                    f"{count(len(outcome_frame), 'capacitor')} with an outcome.")
     if blocked:
         st.info(blocked, icon=":material/upload_file:")
-    if st.button("Train and test the model", type="primary", disabled=bool(blocked),
-                 help=blocked or "Decide the limits and the split before looking at results: trying settings until "
-                                 "one passes weakens the test. Training takes from about a minute to a few minutes."):
+    if st.button("Train and test the model", type="primary", disabled=bool(blocked)):
         tried = st.session_state.setdefault("caplife_rul_tried", {})
         tried.setdefault(data_key, set()).add(run_key[1:])
         st.session_state["caplife_rul_run"] = run_key
