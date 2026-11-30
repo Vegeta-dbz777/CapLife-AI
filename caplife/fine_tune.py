@@ -205,8 +205,10 @@ def _hide_some(rng: np.random.Generator, measured: np.ndarray) -> np.ndarray:
     return keep
 
 
-def fine_tune(base: SixRULModel, data: dict, replay: dict, seed: int = 7, epochs: int = EPOCHS) -> tuple:
-    """Both networks, continued from the built-in weights on the lab's examples plus simulated replay."""
+def fine_tune(base: SixRULModel, data: dict, replay: dict, seed: int = 7, epochs: int = EPOCHS,
+              on_epoch=None) -> tuple:
+    """Both networks, continued from the built-in weights on the lab's examples plus simulated replay.
+    ``on_epoch(done, total)`` is told after each pass over the data (for a progress bar)."""
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
     net, path_net = copy.deepcopy(base.net), copy.deepcopy(base.path_net)
@@ -217,7 +219,9 @@ def fine_tune(base: SixRULModel, data: dict, replay: dict, seed: int = 7, epochs
     has_path = np.isfinite(data["path"]).any(axis=(1, 2))
     replay_y, replay_path = torch.from_numpy(replay["y"]), torch.from_numpy(replay["path"])
     n = len(data["x"])
-    for _ in range(epochs):
+    for epoch in range(epochs):
+        if on_epoch is not None:
+            on_epoch(epoch, epochs)
         net.train()
         path_net.train()
         keep = _hide_some(rng, data["measured"])
@@ -424,7 +428,7 @@ def calibrate(model: TrainedModel, histories: dict, rows: pd.DataFrame, measured
 
 
 def train(histories: dict, labels: dict, modes: dict, training: list, signals: tuple[str, ...],
-          conditions: tuple[str, ...], limits: dict, seed: int = 7) -> TrainedModel:
+          conditions: tuple[str, ...], limits: dict, seed: int = 7, on_epoch=None) -> TrainedModel:
     """The trained model from the training capacitors, before the lab's calibration."""
     base = built_in()
     rng = np.random.default_rng(seed)
@@ -433,7 +437,7 @@ def train(histories: dict, labels: dict, modes: dict, training: list, signals: t
         add_capacitor(examples, histories[device], labels[device], modes[device], signals, limits, rng)
     if not examples.x:
         raise ValueError("No training capacitor has readings before its end of life to learn from.")
-    net, path_net = fine_tune(base, examples.arrays(), replay_data(), seed)
+    net, path_net = fine_tune(base, examples.arrays(), replay_data(), seed, on_epoch=on_epoch)
     wear_ends = {device: wear_out_target(histories[device], labels[device], modes[device], signals, limits)[0]
                  for device in training}
     training_labels = pd.DataFrame([labels[device] for device in training])

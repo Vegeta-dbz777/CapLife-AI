@@ -576,8 +576,10 @@ def run_rul_workflow(measurements: pd.DataFrame, outcomes: pd.DataFrame, method:
     modes = {device: fine_tune.failure_mode(histories[device], by_label[device], signals, limits) for device in used}
     base = fine_tune.built_in()
 
-    def fit(roles: pd.Series, needs_test: bool = True, turn: str = "") -> dict:
-        """Train, calibrate and (when there is a test group) score one split."""
+    def fit(roles: pd.Series, needs_test: bool = True, turn: str = "", share: tuple = (0.0, 1.0),
+            text: str = "Training and testing…") -> dict:
+        """Train, calibrate and (when there is a test group) score one split. ``share`` is the part of the
+        progress bar this split fills, so the bar keeps moving while the model trains."""
         assigned = frame.assign(role=roles.reindex(frame["device"].to_numpy()).to_numpy())
         parts = {role: assigned.loc[assigned["role"].eq(role)] for role in ROLES}
         minimum = {"training": MIN_TRAINING_DEVICES, "calibration": MIN_CALIBRATION_DEVICES,
@@ -591,8 +593,10 @@ def run_rul_workflow(measurements: pd.DataFrame, outcomes: pd.DataFrame, method:
         # Calibration and testing use one reading per capacitor.
         calibration = parts["calibration"].loc[parts["calibration"]["evaluation"]]
         test = parts["test"].loc[parts["test"]["evaluation"]]
+        start, width = share
         model = fine_tune.train(histories, by_label, modes, sorted(set(parts["training"]["device"])),
-                                signals, conditions, limits)
+                                signals, conditions, limits,
+                                on_epoch=lambda done, total: progress(start + 0.85 * width * done / total, text))
         # The range is calibrated on every reading of the calibration capacitors, early and late in life.
         adjustment = fine_tune.calibrate(model, histories, parts["calibration"], signals, limits)
         model.set_adjustment(*(adjustment or (0.0, 0.0)))
@@ -615,17 +619,22 @@ def run_rul_workflow(measurements: pd.DataFrame, outcomes: pd.DataFrame, method:
         if len(tests) < 2:
             raise ValueError("Testing every experiment in turn needs at least three experiments.")
         done, rows = [], []
+        steps = len(tests) + 1  # each test turn, then the final model
         for number, experiment in enumerate(tests):
-            progress(number / (len(tests) + 1), f"Testing on {experiment} ({number + 1} of {len(tests)})…")
+            text = (f"Testing on {experiment} ({number + 1} of {len(tests)}): training a model on the other "
+                    f"experiments. This takes a few minutes in all.")
+            progress(number / steps, text)
             split = fit(device_roles(devices, SPLIT_BY_EXPERIMENT, calibration_experiment, experiment),
-                        turn=f" when testing on {experiment}")
+                        turn=f" when testing on {experiment}", share=(number / steps, 1 / steps), text=text)
             done.append(split)
             rows.append(_turn_row(experiment, split["test"], split["scores"],
                                   release_checks(split["scores"]["trained"], split["scores"]["intercept_only"],
                                                  split["calibration"], split["calibrated"])))
-        progress(len(tests) / (len(tests) + 1), "Training the final model on every experiment but the calibration one…")
+        text = "Training the final model on every experiment but the calibration one…"
+        progress(len(tests) / steps, text)
         final = fit(pd.Series(np.where(devices["experiment"].astype(str).eq(calibration_experiment), "calibration",
-                                       "training"), index=devices["device"].to_numpy()), needs_test=False)
+                                       "training"), index=devices["device"].to_numpy()), needs_test=False,
+                    share=(len(tests) / steps, 1 / steps), text=text)
         test = pd.concat([split["test"] for split in done])
         bands = {name: np.concatenate([split["bands"][name] for split in done]) for name in MODEL_LABELS}
         scores = {name: _scores(test, band) for name, band in bands.items()}

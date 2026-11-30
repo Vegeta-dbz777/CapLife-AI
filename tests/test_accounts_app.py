@@ -465,7 +465,7 @@ def test_a_saved_model_is_trained_again_with_its_data_settings_and_new_outcomes(
     app.get("file_uploader")[1].upload("new_outcomes.csv", frame.to_csv(index=False).encode(), "text/csv").run()
     assert not app.exception, app.exception
     notes = " ".join(e.markdown[0].value for e in app.expander if e.label.startswith("File read with"))
-    assert f"Outcomes: 0 new outcomes, {len(frame)} outcomes updated." in notes
+    assert "Outcomes: 0 new outcomes, 1 outcome updated." in notes  # only the one that changed
     assert not train().disabled
     train().click().run()
     assert not app.exception, app.exception

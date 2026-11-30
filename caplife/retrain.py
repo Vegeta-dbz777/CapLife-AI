@@ -47,8 +47,25 @@ def merge_outcomes(old: bytes, new: bytes) -> tuple[bytes, str]:
     before, added = (frame.reindex(columns=columns).fillna("") for frame in (before, added))
     for frame in (before, added):
         frame["Cap_ID"] = frame["Cap_ID"].astype(str).str.strip()
-    updated = int(before["Cap_ID"].isin(set(added["Cap_ID"])).sum())
-    merged = pd.concat([before.loc[~before["Cap_ID"].isin(set(added["Cap_ID"]))], added], ignore_index=True)
-    fresh = len(merged) - len(before)
+    def same(a: pd.Series, b: pd.Series) -> bool:  # "5000" and "5000.0" are the same age
+        def value(text):
+            try:
+                return float(text)
+            except (TypeError, ValueError):
+                return str(text).strip()
+        return all(value(a[column]) == value(b[column]) for column in columns)
+
+    # A capacitor already there keeps its place; it takes the new file's outcome when that differs.
+    merged = before.set_index("Cap_ID", drop=False)
+    updated, fresh_rows = 0, []
+    for _, row in added.drop_duplicates("Cap_ID", keep="last").iterrows():
+        if row["Cap_ID"] in merged.index:
+            if not same(merged.loc[row["Cap_ID"]], row):
+                merged.loc[row["Cap_ID"]] = row
+                updated += 1
+        else:
+            fresh_rows.append(row)
+    merged = pd.concat([merged.reset_index(drop=True), pd.DataFrame(fresh_rows, columns=columns)], ignore_index=True)
+    fresh = len(fresh_rows)
     parts = [f"{_plural(fresh, 'new outcome')}"] + ([f"{_plural(updated, 'outcome')} updated"] if updated else [])
     return merged.to_csv(index=False).encode("utf-8"), "Outcomes: " + ", ".join(parts) + "."
