@@ -346,7 +346,7 @@ def test_too_few_capacitors_to_train_turn_the_button_off_with_the_reason():
     app.run()
     assert not app.exception, app.exception
     assert next(b for b in app.button if b.label == "Train and test the model").disabled
-    assert any("at least 13 capacitors with outcomes" in i.value and "These files have 5 capacitors" in i.value
+    assert any("at least 15 capacitors with outcomes" in i.value and "These files have 5 capacitors" in i.value
                for i in app.info)
 
 

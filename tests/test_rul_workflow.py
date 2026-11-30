@@ -77,8 +77,8 @@ def test_device_split_is_fixed_by_id_not_by_row_order_or_outcome():
     roles = device_roles(frame, SPLIT_BY_DEVICE)
     shuffled = device_roles(frame.sample(frac=1, random_state=3), SPLIT_BY_DEVICE)
     assert roles.to_dict() == shuffled.to_dict()
-    assert roles.value_counts().to_dict() == {"training": 12, "calibration": 4, "test": 4}
-    with pytest.raises(ValueError, match="at least 13 eligible"):
+    assert roles.value_counts().to_dict() == {"training": 10, "calibration": 5, "test": 5}
+    with pytest.raises(ValueError, match="at least 15 eligible"):
         device_roles(frame.iloc[:12], SPLIT_BY_DEVICE)
 
 
