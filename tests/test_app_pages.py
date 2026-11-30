@@ -425,7 +425,7 @@ def test_actual_failure_ages_show_on_the_fleet_and_the_remaining_life_chart():
     payload = measurements.assign(Actual_failure_h=last + 400).to_csv(index=False).encode()
     app.get("file_uploader")[0].upload("tested.csv", payload, "text/csv").run()
     assert not app.exception, app.exception
-    assert metric(app, "Inside 80% range").endswith(" of 12")
+    assert metric(app, "Inside 80% Range").endswith(" of 12")
     fleet = app.dataframe[0].value
     assert {"Actual Failure Age (h)", "Actual Failure vs 80% Range"} <= set(fleet.columns)
     order = list(fleet.columns)
@@ -433,7 +433,8 @@ def test_actual_failure_ages_show_on_the_fleet_and_the_remaining_life_chart():
         == order.index("Actual Failure Age (h)") - 1
     assert "Probable Remaining Life (h)" in order and "Remaining life, median (h)" not in order
     assert set(fleet["Status"]) == {"Failed"}  # every capacitor has an actual failure age: all out of service
-    assert metric(app, "Need attention") == "0" and metric(app, "Shortest remaining life") == "—"
+    assert metric(app, "Still Running") == "0" and metric(app, "Failed") == "12"
+    assert metric(app, "Shortest Life Left") == "—"
     chart = app.session_state[page.REPORT_VIEW].sections[-1].charts[0][1].to_dict()
     tips = json.dumps(chart)
     assert page.ACTUAL in tips and "Actual Failure Age (h)" in tips
@@ -451,10 +452,9 @@ def test_failed_capacitors_are_marked_failed_and_left_out_of_attention():
     fleet = app.dataframe[0].value
     assert fleet.set_index("Capacitor").loc[["DEMO_02", "DEMO_04"], "Status"].eq("Failed").all()
     assert fleet.set_index("Capacitor").drop(["DEMO_02", "DEMO_04"])["Actual Failure Age (h)"].eq("").all()
-    attention = fleet["Status"].isin(["Watch", "Critical", "End of life"]).sum()
-    assert metric(app, "Need attention") == str(attention)  # the failed ones are not counted
+    assert metric(app, "Still Running") == str(len(fleet) - 2) and metric(app, "Failed") == "2"
     assert not any("Maintenance planning" in header.value for header in app.subheader)  # no planning section
-    assert metric(app, "Inside 80% range").endswith(" of 2")
+    assert metric(app, "Inside 80% Range").endswith(" of 2")
     app.selectbox(key="caplife_six_device").set_value("DEMO_02").run()
     assert any("DEMO_02 failed at" in message.value for message in app.info)
 

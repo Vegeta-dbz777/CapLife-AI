@@ -1551,19 +1551,20 @@ def render() -> None:
                  help=f"{label}. Each capacitor is assessed against its own end-of-life limits and operating "
                       "conditions, set under Capacitor detail.")
     shortest = fleet.loc[fleet["Status"].ne(FAILED), PROBABLE_LIFE].min()
-    fleet_metrics = [("Capacitors", f"{len(fleet)}"),
-                     ("Need attention", f"{int(fleet['Status'].isin(['Watch', 'Critical', 'End of life']).sum())}"),
-                     ("Shortest predicted remaining life", _hours(shortest))]
+    failed = int(fleet["Status"].eq(FAILED).sum())
+    fleet_metrics = [("Capacitors", f"{len(fleet)}"), ("Still Running", f"{len(fleet) - failed}"),
+                     ("Failed", f"{failed}"), ("Shortest Life Left", _hours(shortest))]
+    tips = {"Still Running": "Capacitors still in service: those without an actual failure age in the file.",
+            "Failed": "Capacitors that have already failed: those with an actual failure age in the file "
+                      "(column Actual_failure_h).",
+            "Shortest Life Left": "The shortest predicted remaining life (median) among the capacitors still "
+                                       "running."}
     checked = fleet.get("Actual Failure vs 80% Range", pd.Series(dtype=str))
     checked = checked.loc[checked.ne("") & checked.ne(LIMIT_MET)]
-    tips = {}
-    if len(checked):  # four cards: shorter titles, so they fit
-        fleet_metrics[2] = ("Shortest remaining life", fleet_metrics[2][1])
-        fleet_metrics.append(("Inside 80% range", f"{int(checked.eq('Inside').sum())} of {len(checked)}"))
-        tips = {"Shortest remaining life": "The shortest predicted remaining life (median) among the capacitors "
-                                           "still in service.",
-                "Inside 80% range": "Capacitors whose actual failure age (from the file) fell inside the 80% range "
-                                    "of their predicted failure age. An honest 80% range holds about 8 in 10."}
+    if len(checked):
+        fleet_metrics.append(("Inside 80% Range", f"{int(checked.eq('Inside').sum())} of {len(checked)}"))
+        tips["Inside 80% Range"] = ("Capacitors whose actual failure age (from the file) fell inside the 80% range "
+                                    "of their predicted failure age. An honest 80% range holds about 8 in 10.")
     cards = st.columns(len(fleet_metrics))
     for card, (name, value) in zip(cards, fleet_metrics):
         card.metric(name, value, help=tips.get(name))
