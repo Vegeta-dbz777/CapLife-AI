@@ -239,3 +239,14 @@ def test_new_readings_and_outcomes_are_added_to_a_models_training_data():
     frame = pd.read_csv(io.BytesIO(merged), dtype=str, keep_default_na=False)
     assert frame.values.tolist() == [["A", "E1", "x", "20", "30"], ["B", "E2", "x", "10", ""]]
     assert note == "Outcomes: 1 new outcome, 1 outcome updated."
+    # The same outcomes again change nothing: same order, nothing counted as updated.
+    again, note = merge_outcomes(merged, (header + "A,E1,x,20.0,30\n").encode())
+    assert again == merge_outcomes(merged, merged)[0] and note == "Outcomes: 0 new outcomes."
+
+
+def test_the_progress_bar_moves_while_a_model_trains(example):
+    measurements, outcomes = example
+    seen = []
+    run_rul_workflow(measurements, outcomes, SPLIT_BY_EXPERIMENT, "SYN_EXP_C", "SYN_EXP_B",
+                     progress=lambda share, text: seen.append(share))
+    assert len(seen) > 10 and seen == sorted(seen) and seen[-1] == 1.0  # every pass over the data, in order

@@ -323,7 +323,7 @@ def _split_settings(experiments: list[str]) -> tuple[str, str | None, str | None
                                "experiment is the test once, with the model trained on the rest. The checks then "
                                "cover every one of those capacitors, so one unlucky experiment cannot decide the "
                                "verdict; the model you save is trained on every experiment except the calibration "
-                               "one. Takes about a minute. One test experiment: one experiment "
+                               "one. Takes a few minutes, longer with more experiments. One test experiment: one experiment "
                                "calibrates, another tests and the rest train, quicker but decided by fewer "
                                "capacitors. By capacitor: about 20% of eligible capacitors go to calibration (at "
                                f"least {MIN_CALIBRATION_DEVICES}), 20% to testing (at least {MIN_TEST_DEVICES}) and the "
@@ -531,7 +531,7 @@ def render() -> None:
         st.info(blocked, icon=":material/upload_file:")
     if st.button("Train and test the model", type="primary", disabled=bool(blocked),
                  help=blocked or "Decide the limits and the split before looking at results: trying settings until "
-                                 "one passes weakens the test. Training takes up to about a minute."):
+                                 "one passes weakens the test. Training takes from about a minute to a few minutes."):
         tried = st.session_state.setdefault("caplife_rul_tried", {})
         tried.setdefault(data_key, set()).add(run_key[1:])
         st.session_state["caplife_rul_run"] = run_key
