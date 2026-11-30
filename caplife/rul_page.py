@@ -527,6 +527,12 @@ def render() -> None:
     data_key = hashlib.sha256(measurements + b"\0" + outcomes).hexdigest()
     run_key = (data_key, json.dumps(limits, sort_keys=True), method, calibration, test)
     blocked = payload.get("blocked")
+    needed = MIN_TRAINING_DEVICES + MIN_CALIBRATION_DEVICES + MIN_TEST_DEVICES
+    if not blocked and len(outcome_frame) < needed:  # too few to train, calibrate and test: say so before a click
+        blocked = (f"Training needs at least {needed} capacitors with outcomes: {MIN_TRAINING_DEVICES} to train, "
+                   f"{MIN_CALIBRATION_DEVICES} to calibrate the 80% range and {MIN_TEST_DEVICES} to test. "
+                   f"{'This data has' if payload.get('replaces') else 'These files have'} "
+                   f"{count(len(outcome_frame), 'capacitor')} with an outcome.")
     if blocked:
         st.info(blocked, icon=":material/upload_file:")
     if st.button("Train and test the model", type="primary", disabled=bool(blocked),

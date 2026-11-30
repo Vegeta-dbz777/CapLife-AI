@@ -1,3 +1,4 @@
+import pandas as pd
 import json
 """Open every workspace of the Streamlit app headlessly and exercise its main actions."""
 from pathlib import Path
@@ -332,6 +333,21 @@ def test_train_the_ai_report_pdf_and_excel_match_the_page():
     sheets = load_workbook(io.BytesIO(xlsx_bytes(view))).sheetnames
     assert sheets[0] == "Overview" and {"Model comparison", "Test results"} <= set(sheets)
     assert "Forecasts" not in sheets
+
+
+def test_too_few_capacitors_to_train_turn_the_button_off_with_the_reason():
+    import io
+    measurements, outcomes = example_csvs()
+    few = pd.read_csv(io.BytesIO(outcomes), dtype=str, keep_default_na=False).head(5)
+    app = open_workspace("Train The AI")
+    uploaders = app.get("file_uploader")
+    uploaders[0].upload("m.csv", measurements, "text/csv")
+    uploaders[1].upload("o.csv", few.to_csv(index=False).encode(), "text/csv")
+    app.run()
+    assert not app.exception, app.exception
+    assert next(b for b in app.button if b.label == "Train and test the model").disabled
+    assert any("at least 13 capacitors with outcomes" in i.value and "These files have 5 capacitors" in i.value
+               for i in app.info)
 
 
 def test_suggested_model_names_drop_the_measurements_part_of_the_file_name():
