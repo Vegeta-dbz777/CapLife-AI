@@ -19,12 +19,11 @@ def test_train_workbook_shows_whole_hours_and_plain_text():
     view = TrainView(
         source="bench", data_metrics=[("Capacitors measured", "1")], split="Split", tags=[], data_note="",
         excluded={}, model_table=models, test_legend="", test_chart=None, test_table=test, passed=False,
-        verdict="**Forecasts withheld.** The neural network did not pass:", reasons=["Too few failures."],
-        checks="Checks: at least 3 observed test failures.", warnings=[], forecast_message=None, forecasts=None,
-        rul_charts=[], withheld={}, withheld_note="", tables={"Model comparison": models, "Test results": test})
+        verdict="**Not passed.** The neural network did not pass:", reasons=["Too few failures."],
+        checks="Checks: at least 3 observed test failures.", warnings=[], unused_note=None, tables={"Model comparison": models, "Test results": test})
     book = load_workbook(io.BytesIO(xlsx_bytes(view)))
     overview = dict(row for row in book["Overview"].iter_rows(values_only=True) if row[0])
-    assert overview["Verdict"] == "Forecasts withheld. The neural network did not pass:"
+    assert overview["Verdict"] == "Not passed. The neural network did not pass:"
     assert overview["Reason"] == "Too few failures."
     assert overview["Checks"] == "at least 3 observed test failures."
     age = book["Test results"]["B2"]

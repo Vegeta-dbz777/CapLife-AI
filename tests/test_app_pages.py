@@ -157,7 +157,7 @@ def test_monitor_takes_user_limits_and_forecasts_parameter_trends():
     assert any("Custom limits:" in c.value for c in app.caption)
 
 
-def test_train_the_ai_example_passes_and_forecasts():
+def test_train_the_ai_example_passes_without_forecasting():
     app = open_workspace("Train The AI")
     upload_rul_example(app)
     app.radio(key="caplife_rul_split_v2").set_value("One test experiment").run()
@@ -166,7 +166,9 @@ def test_train_the_ai_example_passes_and_forecasts():
     next(b for b in app.button if b.label == "Train and test the model").click().run()
     assert not app.exception
     assert any("Passed." in s.value for s in app.success)
-    assert any("Remaining-life prediction over time" in m.value for m in app.markdown)
+    assert not any("Remaining-life" in h.value for h in app.subheader)  # training and testing only, no forecasts
+    assert any("no outcome row" in c.value for c in app.caption)  # the example's running capacitors are named
+    assert not any(e.label == "How it works" for e in app.expander)
     assert any("Parameters 6 of 6" in m.value for m in app.markdown)  # a tag under 1 · Data used
     assert not app.info  # the example's note is in the Data help, not a box
     # The limits that defined failure start at the defaults; the comparison includes the built-in model.
@@ -320,15 +322,16 @@ def test_train_the_ai_report_pdf_and_excel_match_the_page():
     next(b for b in app.button if b.label == "Train and test the model").click().run()
     assert not app.exception
     view = app.session_state["caplife_rul_report_view"]
-    assert view.source == "example_measurements.csv and example_outcomes.csv" and view.passed and view.rul_charts
+    assert view.source == "example_measurements.csv and example_outcomes.csv" and view.passed
     pdf = pdf_bytes(view)
     assert pdf.startswith(b"%PDF")
     text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages)
-    for heading in ("1 · Data used", "2 · Test on capacitors the model never saw", "3 · Verdict",
-                    "4 · Remaining-life forecasts", "Passed."):
+    for heading in ("1 · Data used", "2 · Test on capacitors the model never saw", "3 · Verdict", "Passed."):
         assert heading in text
+    assert "Remaining-life forecasts" not in text
     sheets = load_workbook(io.BytesIO(xlsx_bytes(view))).sheetnames
-    assert sheets[0] == "Overview" and {"Model comparison", "Test results", "Forecasts"} <= set(sheets)
+    assert sheets[0] == "Overview" and {"Model comparison", "Test results"} <= set(sheets)
+    assert "Forecasts" not in sheets
 
 
 def test_suggested_model_names_drop_the_measurements_part_of_the_file_name():
@@ -343,7 +346,7 @@ def test_suggested_model_names_drop_the_measurements_part_of_the_file_name():
 def test_train_the_ai_tests_every_experiment_in_turn_by_default():
     app = open_workspace("Train The AI")
     upload_rul_example(app)
-    assert app.radio(key="caplife_rul_split_v2").value == "Every experiment in turn (recommended)"
+    assert app.radio(key="caplife_rul_split_v2").value == "Every experiment in turn"
     assert not [s for s in app.selectbox if s.key == "caplife_rul_test"]  # no single test experiment to pick
     app.selectbox(key="caplife_rul_calibration").set_value("SYN_EXP_A").run()
     next(b for b in app.button if b.label == "Train and test the model").click().run()

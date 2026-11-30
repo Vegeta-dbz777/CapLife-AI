@@ -346,16 +346,7 @@ def _model_row(user: dict, row, timezone) -> None:
                       key=f"caplife_mydata_model_{model_id}"):
         with st.container(gap=None):
             st.markdown(f"**{row.name}**")
-            st.caption(f"Trained on {info.get('trained_on', 'your data')} · saved "
-                       f"{local_time(row.created_at, timezone)} · {row.size_bytes / 1024:,.0f} KB")
-            scores = info.get("scores", {})
-            trained, built_in = scores.get("trained", {}), scores.get("built_in", {})
-            if trained.get("miss_h") is not None:
-                test = (f"Test: missed by {trained['miss_h']:,.0f} h on average, {trained['inside']:.0%} of failures "
-                        "inside its 80% range")
-                if built_in.get("miss_h") is not None:
-                    test += f" (built-in model: {built_in['miss_h']:,.0f} h)"
-                st.caption(test + (" · learned sudden failures" if info.get("sudden") else ""))
+            st.caption(f"Trained {local_time(row.created_at, timezone)}")
             if not info["usable"]:
                 st.caption(":orange[Saved by a different version of CapLife: train it again to use it.]")
             if training_data(files) is None:
@@ -371,6 +362,20 @@ def _model_row(user: dict, row, timezone) -> None:
             with st.popover("", icon=":material/info:", help=f"What “{row.name}” was trained on", width="content",
                             key=f"caplife_mydata_model_info_{model_id}"):
                 st.markdown(f"**{row.name}**")
+                details = [("Trained", local_time(row.created_at, timezone)),
+                           ("Trained on", info.get("trained_on", "your data"))]
+                scores = info.get("scores", {})
+                trained, built_in = scores.get("trained", {}), scores.get("built_in", {})
+                if trained.get("miss_h") is not None:
+                    test = (f"missed by {trained['miss_h']:,.0f} h on average, {trained['inside']:.0%} of failures "
+                            "inside its 80% range")
+                    if built_in.get("miss_h") is not None:
+                        test += f" (built-in model: {built_in['miss_h']:,.0f} h)"
+                    details.append(("Test", test))
+                if info.get("sudden"):
+                    details.append(("Sudden failures", "learned from your data"))
+                details.append(("Size", f"{row.size_bytes / 1024:,.0f} KB"))
+                st.markdown("\n".join(f"- **{what}:** {value}" for what, value in details))
                 if info.get("endpoint"):
                     st.markdown(f"- **Endpoint:** {info['endpoint']}")
                 if info.get("split"):
@@ -406,9 +411,10 @@ def render_my_data() -> None:
     everything = data_store.list(user["id"])
     saved = everything.loc[everything["kind"].isin(list(KINDS))]
     models = everything.loc[everything["kind"].eq(MODEL_KIND)]
+    _upload_dataset(user, data_store)
     st.subheader("Datasets")
     if saved.empty:
-        st.info("No datasets saved yet. Upload one below to keep it for later.")
+        st.info("No datasets saved yet. Upload one above to keep it for later.")
     else:
         timezone = viewer_timezone()
         order = st.segmented_control(
@@ -418,7 +424,6 @@ def render_my_data() -> None:
             saved = saved.iloc[::-1]
         for row in saved.itertuples(index=False):
             _dataset_row(user, row, timezone)
-    _upload_dataset(user, data_store)
     st.subheader("Trained models", help="Models you trained on Train The AI and saved after they passed their test.")
     if models.empty:
         st.info("No trained models yet. Train one on **Train The AI**; once it passes its test, save it there.")

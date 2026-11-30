@@ -750,7 +750,7 @@ def _forecast_chart_specs(readings: pd.DataFrame, forecast: pd.DataFrame, last: 
     """Each measured parameter from the first reading to the predicted end of life: the measured
     readings (solid) followed by the forecast path from the latest reading (dashed, with its range).
 
-    ``reference`` is the forecast and assessment with the recorded operating conditions, drawn in grey
+    ``reference`` is the forecast and assessment with the recorded operating conditions, drawn in purple
     on the same time axis when the user changed the conditions, so the effect on each parameter shows.
     ``picked`` maps a parameter to the hours its chart is zoomed to by a drag (``brush``).
     """
@@ -792,7 +792,7 @@ def _forecast_chart_specs(readings: pd.DataFrame, forecast: pd.DataFrame, last: 
         number = HOVER_FORMAT[signal]
         # Purple is the forecast with the recorded conditions; with changed conditions, theirs is gold.
         mine = GOLD if reference is not None else PURPLE
-        eol_color = GOLD if reference is not None else GREY
+        eol_color = GOLD if reference is not None else PURPLE  # the end of life with the recorded conditions: purple
         window = alt.Chart(eol_range).mark_rect(color=eol_color, opacity=.14 if reference is not None else .16).encode(
             x=alt.X("from:Q", scale=hours_scale), x2="to:Q",
             tooltip=[alt.Tooltip("from:Q", title="End of life, 80% range from (h)", format=",.0f"),
@@ -821,7 +821,7 @@ def _forecast_chart_specs(readings: pd.DataFrame, forecast: pd.DataFrame, last: 
             x=x, y=alt.Y("low:Q", scale=scale), y2="high:Q", tooltip=NO_TOOLTIP)
         age = alt.Tooltip("Hours:Q", title="Age (h)", format=",.0f")
         start, ahead, final = data.iloc[[0]], data.iloc[1:], data.iloc[[-1]]
-        at_eol = "at EOL for Changed Conditions" if reference is not None else "at end of life"
+        at_eol = "at EOL for Changed Condition" if reference is not None else "at end of life"
         edges = pd.concat([final.assign(value=final["high"], edge=f"Top of the 80% range {at_eol}"),
                            final.assign(value=final["low"], edge=f"Bottom of the 80% range {at_eol}")])
         edge_tip = [alt.Tooltip("edge:N", title="Point"), age,
@@ -860,8 +860,8 @@ def _forecast_chart_specs(readings: pd.DataFrame, forecast: pd.DataFrame, last: 
                   *_hoverable(ahead.iloc[-1:], x, y_median, ahead_tip, mine, on_line=True),
                   *_hoverable(edges, x, y_value, edge_tip, mine, on_line=True)]
         x_rule = alt.X("Hours:Q", scale=hours_scale)
-        eol_tip = [alt.Tooltip("Hours:Q", title="EOL for Changed Conditions (h)" if reference is not None
-                               else "Predicted end of life (h)", format=",.0f")]
+        eol_tip = [alt.Tooltip("Hours:Q", title="EOL for Changed Condition (h)" if reference is not None
+                               else "EOL for Recorded Condition (h)", format=",.0f")]
         latest_tip = [alt.Tooltip("Hours:Q", title="Latest reading (h)", format=",.0f")]
         eol = alt.Chart(pd.DataFrame({"Hours": [end]})).mark_rule(color=eol_color, strokeWidth=2.5).encode(
             x=x_rule, tooltip=eol_tip)
@@ -881,13 +881,13 @@ def _forecast_chart_specs(readings: pd.DataFrame, forecast: pd.DataFrame, last: 
             final_recorded = before.iloc[[-1]]
             recorded_edges = pd.concat([
                 final_recorded.assign(value=final_recorded["high"], edge="Top of the 80% range at EOL for Recorded "
-                                                                       "Conditions"),
+                                                                       "Condition"),
                 final_recorded.assign(value=final_recorded["low"], edge="Bottom of the 80% range at EOL for Recorded "
-                                                                      "Conditions")])
+                                                                      "Condition")])
             hovers += [*_hoverable(before.iloc[1:-1], x, y_median, recorded_tip, PURPLE),
                        *_hoverable(before.iloc[-1:], x, y_median, recorded_tip, PURPLE, on_line=True),
                        *_hoverable(recorded_edges, x, y_value, edge_tip, PURPLE, on_line=True)]
-            recorded_eol_tip = [alt.Tooltip("Hours:Q", title="EOL for Recorded Conditions (h)", format=",.0f")]
+            recorded_eol_tip = [alt.Tooltip("Hours:Q", title="EOL for Recorded Condition (h)", format=",.0f")]
             hovers += _hoverable_rule(pd.DataFrame({"Hours": [latest + float(reference[1]["RUL_median_h"])]}),
                                       x_rule, recorded_eol_tip, PURPLE)
             recorded = reference[1]
@@ -953,7 +953,7 @@ def _forecast_chart_specs(readings: pd.DataFrame, forecast: pd.DataFrame, last: 
 def _range_hover(ranges: dict, hours_scale: alt.Scale) -> list:
     """Invisible hover areas over two end-of-life ranges: where only one covers the time, its details;
     where both do, both. ``ranges`` maps "Changed"/"Recorded" to (from, median, to) in hours."""
-    names = {"Changed": "EOL for Changed Conditions", "Recorded": "EOL for Recorded Conditions"}
+    names = {"Changed": "EOL for Changed Condition", "Recorded": "EOL for Recorded Condition"}
     (c_low, c_mid, c_high), (r_low, r_mid, r_high) = ranges["Changed"], ranges["Recorded"]
     edges = sorted({c_low, c_high, r_low, r_high})
     single, both = [], []
@@ -980,9 +980,9 @@ def _range_hover(ranges: dict, hours_scale: alt.Scale) -> list:
         layers.append(alt.Chart(frame).mark_rect(opacity=0.001).encode(
             x=alt.X("from:Q", scale=hours_scale), x2="to:Q",
             tooltip=[alt.Tooltip("note:N", title="Point"),
-                     hour("c_mid", "EOL for Changed Conditions (h)"),
+                     hour("c_mid", "EOL for Changed Condition (h)"),
                      alt.Tooltip("c_range:N", title="Probable Failure Age, changed (h)"),
-                     hour("r_mid", "EOL for Recorded Conditions (h)"),
+                     hour("r_mid", "EOL for Recorded Condition (h)"),
                      alt.Tooltip("r_range:N", title="Probable Failure Age, recorded (h)")]))
     return layers
 
@@ -1075,13 +1075,13 @@ def _rul_chart(assessment: pd.DataFrame, actual_eol: float | None, changed_now: 
     layers, hovers = [], []
     ranges = {name: (latest + float(now["RUL_low_h"]), latest + float(now["RUL_median_h"]),
                      latest + float(now["RUL_high_h"])) for name, now in nows.items()}
-    # End-of-life 80% ranges, shaded (grey when there is only the one prediction).
+    # End-of-life 80% ranges, shaded in their colour (purple: the recorded conditions).
     for name, (low, mid, high) in ranges.items():
         if bool(nows[name].get("End_of_life_reached", False)):
             continue  # a limit already met: no range left to shade
         layers.append(alt.Chart(pd.DataFrame({"from": [low], "to": [high], "median": [mid],
                                               "range": [f"{low:,.0f} – {high:,.0f}"]})).mark_rect(
-            color=colours[name] if changed else GREY, opacity=.18 if changed else .16).encode(
+            color=colours[name], opacity=.18 if changed else .16).encode(
             x=alt.X("from:Q", scale=hours_scale), x2="to:Q",
             tooltip=NO_TOOLTIP if changed else [hour("median", "Most Likely Failure Age (h)"),
                                                 alt.Tooltip("range:N", title="Probable Failure Age (h)")]))
@@ -1145,12 +1145,12 @@ def _rul_chart(assessment: pd.DataFrame, actual_eol: float | None, changed_now: 
         ]
         end = ranges[name][1]
         end_title = ("Limit Met at (h)" if bool(now.get("End_of_life_reached", False))
-                     else f"EOL for {name} Conditions (h)")
+                     else f"EOL for {name} Condition (h)")
         layers.append(alt.Chart(pd.DataFrame({"Hours": [end]})).mark_rule(
-            color=colour if changed else GREY, strokeWidth=2.5, strokeDash=[4, 3] if recorded_line else [1, 0]).encode(
+            color=colour, strokeWidth=2.5, strokeDash=[4, 3] if recorded_line else [1, 0]).encode(
             x=alt.X("Hours:Q", scale=hours_scale), tooltip=[hour("Hours", end_title)]))
         hovers += _hoverable_rule(pd.DataFrame({"Hours": [end]}), alt.X("Hours:Q", scale=hours_scale),
-                                  [hour("Hours", end_title)], colour if changed else GREY)
+                                  [hour("Hours", end_title)], colour)
         # Points along the countdown, at 0%, 10%, ..., 100% of the predicted remaining life.
         mid, low, high = (float(now[k]) for k in ("RUL_median_h", "RUL_low_h", "RUL_high_h"))
         steps = mid * np.linspace(0, 1, 11)
@@ -1702,8 +1702,8 @@ def render() -> None:
             "##### Predicted parameter trends to end of life",
             help=f"Teal: the {len(readings)} measured readings up to {last['Hours']:,.0f} h (the thick line marked "
                  "Latest reading). Purple: the trend network's median forecast from there (dashed) and its 80% range "
-                 f"(band). Grey line: the predicted end of life at {last['Hours'] + last['RUL_median_h']:,.0f} h, "
-                 f"with its 80% range shaded grey. Orange dashed line: your limit. {_first_to_limit(forecast)} is "
+                 f"(band). Purple line: the predicted end of life at {last['Hours'] + last['RUL_median_h']:,.0f} h, "
+                 f"with its 80% range shaded purple. Orange dashed line: your limit. {_first_to_limit(forecast)} is "
                  "expected to reach its limit first." + ZOOM_HELP)
         zoom = st.toggle("Zoom in on the forecast", key="caplife_six_forecast_zoom", persist_state="session",
                          help="Show the latest readings and the forecast instead of the whole history.")

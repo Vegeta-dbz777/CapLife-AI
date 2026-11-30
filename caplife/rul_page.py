@@ -10,7 +10,7 @@ import altair as alt
 
 from caplife.wording import count
 from caplife.chart_hover import hoverable
-from caplife.six_rul_page import ZOOM_HELP, _rul_chart, _show_zoomable, _zoom_hours
+from caplife.six_rul_page import ZOOM_HELP, _show_zoomable
 from caplife.train_report import TrainView, pdf_bytes, xlsx_bytes
 import pandas as pd
 import streamlit as st
@@ -25,7 +25,7 @@ from caplife.versioning import code_version
 from caplife.rul_workflow import (
     MAX_CENSOR_CONTRADICTIONS, MIN_CALIBRATION_DEVICES, MIN_TEST_COVERAGE, MIN_TEST_DEVICES,
     MIN_TEST_FAILURES, MIN_TRAINING_DEVICES, SPLIT_BY_DEVICE, SPLIT_BY_EXPERIMENT, SPLIT_ROTATE,
-    TEMPLATE_HELP, TRAINING_RANGE_MARGIN, measurement_template_csv, outcome_template_csv, read_outcomes,
+    TEMPLATE_HELP, measurement_template_csv, outcome_template_csv, read_outcomes,
     run_rul_workflow,
 )
 
@@ -33,7 +33,6 @@ UPLOAD, SAVED = "Upload my data", "My saved datasets"
 RETRAIN = "Train a saved model again"
 RETRAIN_KEY = "caplife_rul_retrain_model"  # the saved model being trained again (its ID)
 REPORT_VIEW = "caplife_rul_report_view"  # the results as last shown, for the reports (and tests)
-SUDDEN = "Chance of sudden failure (%)"
 LIMITS_KEY = "caplife_rul_limit_"
 INPUT_ERRORS = (RealDataValidationError, ValueError, pd.errors.ParserError,
                 pd.errors.EmptyDataError, UnicodeError)
@@ -68,48 +67,6 @@ def _run(measurements: bytes, outcomes: bytes, method: str, calibration: str | N
 
 def _hours(value) -> str:
     return "—" if pd.isna(value) else f"{value:,.0f}"
-
-
-def _forecast_display(forecasts: pd.DataFrame) -> pd.DataFrame:
-    """Lead with remaining life; keep every number the CSV download has."""
-    return pd.DataFrame({
-        "Capacitor": forecasts["Capacitor"],
-        "Remaining life (h)": forecasts["Remaining from latest, median (h)"].map(_hours),
-        "80% range (h)": [
-            "—" if pd.isna(low) else f"{low:,.0f} – {high:,.0f}" for low, high in zip(
-                forecasts["Remaining from latest, 80% range from (h)"],
-                forecasts["Remaining from latest, 80% range to (h)"])],
-        "Latest reading (h)": forecasts["Latest reading (h)"].map(_hours),
-        "Failure age (h)": forecasts["Predicted failure age (h)"].map(_hours),
-        "Failure 80% range (h)": [f"{low:,.0f} – {high:,.0f}" for low, high in zip(
-            forecasts["80% range from (h)"], forecasts["80% range to (h)"])],
-        **({"Sudden failure (%)": forecasts[SUDDEN].map(lambda value: f"{value:.0f}")} if SUDDEN in forecasts else {}),
-    })
-
-
-FORECAST_COLUMNS = {
-    "Capacitor": st.column_config.TextColumn(pinned=True),
-    "Remaining life (h)": st.column_config.Column(help="Predicted remaining life from the latest reading (median)."),
-    "80% range (h)": st.column_config.Column(help="The remaining life falls in this range 4 times in 5."),
-    "Latest reading (h)": st.column_config.Column(help="Age at the capacitor's latest reading; remaining life "
-                                                       "counts from here."),
-    "Failure age (h)": st.column_config.Column(help="Predicted age at the failure endpoint: latest reading plus "
-                                                    "remaining life."),
-    "Failure 80% range (h)": st.column_config.Column(help="The age at failure falls in this range 4 times in 5."),
-    "Sudden failure (%)": st.column_config.Column(help="The chance that a sudden failure (open circuit, short, vent), "
-                                                       "rather than a parameter reaching its limit, ends this "
-                                                       "capacitor's life. Your data included sudden failures, so the "
-                                                       "trained model learned how likely they are."),
-}
-
-
-def _forecast_summary(forecasts: pd.DataFrame, device: str) -> str:
-    row = forecasts.loc[forecasts["Capacitor"].eq(device)].iloc[0]
-    return (f"**{device}** · remaining life {_hours(row['Remaining from latest, median (h)'])} h "
-            f"(80% range {_hours(row['Remaining from latest, 80% range from (h)'])} – "
-            f"{_hours(row['Remaining from latest, 80% range to (h)'])} h) · predicted failure at "
-            f"{_hours(row['Predicted failure age (h)'])} h"
-            + (f" · chance of sudden failure {row[SUDDEN]:.0f}%" if SUDDEN in row else ""))
 
 
 def _model_name(source: str) -> str:
@@ -240,10 +197,10 @@ def _retrain_inputs() -> dict | None:
     data = training_data(files)
     left, right = st.columns(2)
     with left:
-        measurements = kept_file_uploader("New measurements (optional)", key="caplife_rul_new_measurements")
+        measurements = kept_file_uploader("New measurements", key="caplife_rul_new_measurements")
     with right:
-        outcomes = kept_file_uploader("New outcomes (optional)", key="caplife_rul_new_outcomes")
-    notes, added = [], []
+        outcomes = kept_file_uploader("New outcomes", key="caplife_rul_new_outcomes")
+    notes, added, changed = [], [], False
     for kind, upload, merge in (("measurements", measurements, merge_measurements),
                                 ("outcomes", outcomes, merge_outcomes)):
         if upload is None:
@@ -252,15 +209,22 @@ def _retrain_inputs() -> dict | None:
             st.error(f"{upload.name} exceeds the 8 MB limit.")
             return None
         try:
-            data[kind], note = merge(data[kind], upload.getvalue())
+            before = data[kind]
+            data[kind], note = merge(before, upload.getvalue())
+            changed = changed or data[kind] != merge(before, before)[0]  # (the merge rewrites the file)
         except INPUT_ERRORS as error:
             st.error(f"{upload.name} could not be added: {error}")
             return None
         notes.append(note)
         added.append(upload.name)
     source = f"{info.get('trained_on', name)}" + (f" plus {' and '.join(added)}" if added else "")
+    blocked = (None if changed else
+               f"Upload new measurements, new outcomes or both to train “{name}” again: without new data there is "
+               "nothing new to train on." if not added else
+               f"{' and '.join(added)} add nothing new to “{name}”'s data: every reading and outcome in them is "
+               "already there. Upload newer readings or outcomes to train it again.")
     return {"measurements": data["measurements"], "outcomes": data["outcomes"], "source": source,
-            "replaces": (model_id, name), "notes": notes}
+            "replaces": (model_id, name), "notes": notes, "blocked": blocked}
 
 
 def _inputs() -> dict | None:
@@ -345,19 +309,21 @@ def _limit_inputs(measured: tuple[str, ...]) -> dict:
     return limits
 
 
-ROTATE, ONE_TEST, BY_CAPACITOR = "Every experiment in turn (recommended)", "One test experiment", "By capacitor"
+ROTATE, ONE_TEST, BY_CAPACITOR = "Every experiment in turn", "One test experiment", "By capacitor"
 
 
 def _split_settings(experiments: list[str]) -> tuple[str, str | None, str | None]:
     options = {ROTATE: SPLIT_ROTATE, ONE_TEST: SPLIT_BY_EXPERIMENT, BY_CAPACITOR: SPLIT_BY_DEVICE}
+    if st.session_state.get("caplife_rul_split_v2") not in options:  # e.g. a label from an earlier version
+        st.session_state.pop("caplife_rul_split_v2", None)
     if len(experiments) >= 3:
         choice = st.radio("Choose the capacitors held out for testing", tuple(options), horizontal=True,
                           key="caplife_rul_split_v2", persist_state="session",
                           help="Every experiment in turn: one experiment calibrates the 80% range, and each other "
                                "experiment is the test once, with the model trained on the rest. The checks then "
                                "cover every one of those capacitors, so one unlucky experiment cannot decide the "
-                               "verdict; forecasts come from a model trained on every experiment except the "
-                               "calibration one. Takes about a minute. One test experiment: one experiment "
+                               "verdict; the model you save is trained on every experiment except the calibration "
+                               "one. Takes about a minute. One test experiment: one experiment "
                                "calibrates, another tests and the rest train, quicker but decided by fewer "
                                "capacitors. By capacitor: about 20% of eligible capacitors go to calibration (at "
                                f"least {MIN_CALIBRATION_DEVICES}), 20% to testing (at least {MIN_TEST_DEVICES}) and the "
@@ -421,6 +387,14 @@ def _show_results(result: dict, attempts: int, context: dict) -> None:
               help=(f"Used: {', '.join(operating)}." if operating else
                     "No operating condition is recorded for every capacitor with an outcome, so none is used."))
     tags.append(("gray", conditions_tag))
+    unused = result["forecast_devices"]
+    unused_note = None
+    if unused:  # readings without an outcome row: nothing to train or test on
+        unused_note = (f"{count(len(unused), 'capacitor')} ({', '.join(list(unused)[:5])}"
+                            f"{' …' if len(unused) > 5 else ''}) {'has' if len(unused) == 1 else 'have'} readings but "
+                            "no outcome row, so they are not used here. To predict their remaining life, save the "
+                            "model and use it on Monitor and Predict.")
+        st.caption(unused_note)
     excluded = result["audit"]["devices_excluded"]
     if excluded:
         with st.expander(f"{count(len(excluded), 'capacitor')} with outcomes could not be used"):
@@ -468,8 +442,9 @@ def _show_results(result: dict, attempts: int, context: dict) -> None:
               "their last check. Passing shows the model worked on these test capacitors under these test "
               "conditions, not under different ones.")
     st.subheader("3 · Verdict", help=checks)
-    verdict = ("**Passed.** Your trained model met every check on the test capacitors, so its forecasts are shown "
-               "below." if result["passed"] else "**Forecasts withheld.** Your trained model did not pass:")
+    verdict = ("**Passed.** Your trained model met every check on the test capacitors. Save it to predict your "
+               "capacitors' remaining life on Monitor and Predict." if result["passed"] else
+               "**Not passed.** Your trained model did not pass, so it cannot be saved:")
     if result["passed"]:
         st.success(verdict)
     else:
@@ -485,73 +460,23 @@ def _show_results(result: dict, attempts: int, context: dict) -> None:
                             "caplife_rul_model", worse_than_built_in=bool(result.get("warnings")),
                             training=context.get("training"), replaces=context.get("replaces"))
 
-    st.subheader("4 · Remaining-life forecasts",
-                 help="Each forecast uses all of a capacitor's readings up to its latest one; remaining life counts "
-                      "from that reading.")
-    forecasts, withheld = result["forecasts"], result["forecasts_withheld"]
-    forecast_message, rul_charts, shown_forecasts = None, [], None
-    history = result.get("forecast_history")
-    if not result["forecast_devices"]:
-        forecast_message = ("Every capacitor has an outcome row. To forecast a capacitor, include its readings "
-                            "without an outcome row.")
-        st.info(forecast_message)
-    elif not result["passed"]:
-        forecast_message = (f"{count(len(result['forecast_devices']), 'capacitor')} "
-                            f"{'has' if len(result['forecast_devices']) == 1 else 'have'} no outcome row. Their forecasts "
-                            "are not shown because the test did not pass.")
-        st.write(forecast_message)
-    else:
-        if forecasts is not None and len(forecasts):
-            shown_forecasts = _forecast_display(forecasts)
-            table(shown_forecasts, hide_index=True, width="stretch", column_config=FORECAST_COLUMNS)
-            if history is not None and len(history):
-                st.markdown("##### Remaining-life prediction over time",
-                            help="Each point is the forecast the trained model would have made at that reading, "
-                                 "using only the readings up to it, with its calibrated 80% range. From the latest "
-                                 "reading, remaining life counts down to the predicted end of life, whose 80% range "
-                                 "is shaded." + ZOOM_HELP)
-                device = st.selectbox("Capacitor", list(forecasts["Capacitor"]), key="caplife_rul_forecast_device",
-                                      persist_state="session")
-                summary = _forecast_summary(forecasts, device)
-                device_history = history.loc[history["Capacitor"].eq(device)]
-                _show_zoomable([(f"caplife_rul_zoom_rul_{device}", lambda hours: (
-                    summary, _rul_chart(device_history, None, hours=hours, brush=True)))], columns=1)
-                # The report has every forecast capacitor's chart (zoomed as left on the page).
-                rul_charts = [(_forecast_summary(forecasts, name), _rul_chart(
-                    history.loc[history["Capacitor"].eq(name)], None,
-                    hours=_zoom_hours(f"caplife_rul_zoom_rul_{name}"))) for name in forecasts["Capacitor"]]
-        if withheld:
-            with st.expander(f"Forecast withheld for {count(len(withheld), 'capacitor')}", icon=":material/block:"):
-                st.markdown(_reason_list(withheld))
-                st.caption(f"A forecast is withheld when early readings go more than {TRAINING_RANGE_MARGIN:.0%} of "
-                           "the training range beyond what the training capacitors showed.")
-
-    withheld_note = (f"A forecast is withheld when early readings go more than {TRAINING_RANGE_MARGIN:.0%} of the "
-                     "training range beyond what the training capacitors showed.")
     view = TrainView(
         source=context["source"], data_metrics=context["metrics"], split=context["split"],
         tags=tags, data_note=data_note, excluded=excluded, tested=tested, tested_note=TESTED_NOTE,
         model_table=result["model_table"],
         test_legend=TEST_LEGEND, test_chart=test_charts[0][1], test_table=result["test_table"].round(1),
         passed=result["passed"], verdict=verdict, reasons=[] if result["passed"] else list(result["reasons"]),
-        checks=checks, warnings=warnings, forecast_message=forecast_message, forecasts=shown_forecasts,
-        rul_charts=rul_charts, withheld=withheld, withheld_note=withheld_note,
+        checks=checks, warnings=warnings, unused_note=unused_note,
         turns=turns,
         tables={"Model comparison": result["model_table"],
                 **({"Each experiment as the test": turns} if turns is not None else {}),
                 "Test results": result["test_table"],
-                "Forecasts": forecasts, "Forecast history": None if history is None else history.rename(columns={
-                    "Hours": "Age (h)", "RUL_median_h": "Remaining life, median (h)",
-                    "RUL_low_h": "Remaining life, 80% range from (h)",
-                    "RUL_high_h": "Remaining life, 80% range to (h)"}),
                 "What your data tested": tested,
-                "Not used": pd.DataFrame({"Capacitor": list(excluded), "Reason": list(excluded.values())}),
-                "Forecast withheld": pd.DataFrame({"Capacitor": list(withheld), "Reason": list(withheld.values())})})
+                "Not used": pd.DataFrame({"Capacitor": list(excluded), "Reason": list(excluded.values())})})
     st.session_state[REPORT_VIEW] = view
 
-    st.subheader("Downloads", help="The PDF report is the page as shown, with every forecast capacitor's "
-                                   "remaining-life chart; the Excel workbook has every table in full. Both are built "
-                                   "when you click.")
+    st.subheader("Downloads", help="The PDF report is the page as shown; the Excel workbook has every table in "
+                                   "full. Both are built when you click.")
     report = {**result["report"], "splits_tried_on_this_data_in_session": attempts}
     row = st.container(horizontal=True)
     row.download_button("Report (PDF)", lambda: pdf_bytes(view), "caplife_train_report.pdf", mime="application/pdf",
@@ -563,42 +488,15 @@ def _show_results(result: dict, attempts: int, context: dict) -> None:
                         "caplife_rul_report.json", mime="application/json", icon=":material/data_object:")
     row.download_button("Test results (CSV)", result["test_table"].to_csv(index=False),
                         "caplife_rul_test_results.csv", mime="text/csv", icon=":material/download:")
-    if forecasts is not None and len(forecasts):
-        row.download_button("Forecasts (CSV)", forecasts.to_csv(index=False), "caplife_rul_forecasts.csv",
-                            mime="text/csv", icon=":material/download:")
 
 
 def render() -> None:
     st.header("Train The AI",
-              help="Upload measurement histories (any of the six indicators) and the recorded outcome of each tested "
-                   "capacitor. CapLife trains the built-in AI further on some of your capacitors, tests it on "
-                   "capacitors it never saw, and forecasts remaining life for your other capacitors only if that "
-                   "test passes. "
-                   "Forecasts describe the uploaded capacitors and endpoint only; accuracy under other operating "
-                   "conditions, product series or endpoints is untested. A research prototype, not a maintenance or "
-                   "safety tool.")
-    with st.expander("How it works"):
-        st.markdown(
-            "CapLife starts from the built-in AI, the same one Monitor and Predict uses, and trains it further on "
-            "your capacitors, so it keeps everything it can do: any of the six parameters, any end-of-life "
-            "limits, operating conditions and each parameter's path to end of life.\n\n"
-            "1. **Training** capacitors teach it how your capacitors age: how fast each parameter moves towards "
-            "the limits you set, and, if some failed suddenly while every parameter was still inside its limits, "
-            "how likely such a sudden failure is. Capacitors still working at the end of testing count too: "
-            "they show the failure came later.\n"
-            "2. **Calibration** capacitors set the width of the 80% range, separately early and late in life: "
-            "once a parameter has used half its limit, the readings show how fast a capacitor is wearing and the "
-            "range can be much tighter.\n"
-            "3. **Test** capacitors check the predictions against what actually happened. The built-in AI and an "
-            "average-lifetime guess are scored alongside for comparison. With **every experiment in turn**, each "
-            "experiment except the calibration one is the test once, with the model trained on the others, so the "
-            "checks cover far more capacitors; the forecasts then come from a model trained on all of them.\n"
-            "4. If your trained model passes, it forecasts each capacitor without an outcome from its latest "
-            "reading, using the same model and range that were tested.\n\n"
-            "Every reading from a capacitor's third onward is a training example. Calibration and testing use one "
-            "reading per capacitor, chosen from its ID and readings, never from its outcome, so the checks stay "
-            "independent."
-        )
+              help="Upload measurement histories (any of the six parameters) and the recorded outcome of each tested "
+                   "capacitor. CapLife trains the built-in AI further on some of your capacitors and tests it on "
+                   "capacitors it never saw. If it passes, save it and use it on Monitor and Predict. The test "
+                   "describes the uploaded capacitors and endpoint only; accuracy under other operating conditions, "
+                   "product series or endpoints is untested. A research prototype, not a maintenance or safety tool.")
 
     payload = _inputs()
     if payload is None:
@@ -628,13 +526,16 @@ def render() -> None:
     method, calibration, test = _split_settings(experiments)
     data_key = hashlib.sha256(measurements + b"\0" + outcomes).hexdigest()
     run_key = (data_key, json.dumps(limits, sort_keys=True), method, calibration, test)
-    if st.button("Train and test the model", type="primary",
-                 help="Decide the limits and the split before looking at results: trying settings until one passes "
-                      "weakens the test. Training takes up to about a minute."):
+    blocked = payload.get("blocked")
+    if blocked:
+        st.info(blocked, icon=":material/upload_file:")
+    if st.button("Train and test the model", type="primary", disabled=bool(blocked),
+                 help=blocked or "Decide the limits and the split before looking at results: trying settings until "
+                                 "one passes weakens the test. Training takes up to about a minute."):
         tried = st.session_state.setdefault("caplife_rul_tried", {})
         tried.setdefault(data_key, set()).add(run_key[1:])
         st.session_state["caplife_rul_run"] = run_key
-    if st.session_state.get("caplife_rul_run") != run_key:
+    if blocked or st.session_state.get("caplife_rul_run") != run_key:
         return
     bar = st.empty()
     try:
@@ -647,8 +548,8 @@ def render() -> None:
     bar.empty()
     attempts = len(st.session_state.get("caplife_rul_tried", {}).get(data_key, ()))
     split = {SPLIT_ROTATE: f"Every experiment in turn: {calibration} calibrates the 80% range, and each other "
-                           "experiment is the test once, with the model trained on the rest. Forecasts come from a "
-                           f"model trained on every experiment except {calibration}.",
+                           "experiment is the test once, with the model trained on the rest. The model you save is "
+                           f"trained on every experiment except {calibration}.",
              SPLIT_BY_EXPERIMENT: f"One test experiment: {calibration} calibrates the 80% range, {test} tests the "
                                   "model, and the other experiments train it.",
              SPLIT_BY_DEVICE: "Split by capacitor: about 20% of eligible capacitors calibrate the 80% range, 20% test "

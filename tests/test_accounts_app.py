@@ -326,8 +326,11 @@ def test_signed_in_user_saves_a_trained_model_and_sees_it_in_my_data(database, m
     assert saved["name"].tolist() == ["Lab model"]
     app.sidebar.radio(key=WORKSPACE_KEY).set_value("My saved datasets").run()
     assert not app.exception, app.exception
-    text = " ".join(m.value for m in app.markdown) + " ".join(c.value for c in app.caption)
-    assert "Lab model" in text and "Trained on example_measurements.csv" in text and "Test: missed by" in text
+    captions = [c.value for c in app.caption if c.value.startswith("Trained ")]
+    assert captions and "example_measurements" not in captions[0]  # the row: only when it was trained
+    details = " ".join(m.value for m in app.markdown)  # the (i) popover has the rest
+    assert "Lab model" in details and "**Trained on:** example_measurements.csv" in details
+    assert "**Test:** missed by" in details
     model_id = int(saved["id"].iloc[0])
     app.button(key=f"caplife_mydata_model_remove_{model_id}").click().run()
     assert database.list(ALICE["id"], MODEL_KIND).empty
@@ -450,6 +453,11 @@ def test_a_saved_model_is_trained_again_with_its_data_settings_and_new_outcomes(
     assert app.selectbox(key="caplife_rul_calibration").value == "SYN_EXP_C"
     assert app.number_input(key="caplife_rul_limit_Capacitance_uF").value == 25.0
 
+    # Without new data there is nothing to train on: the button is off and says why.
+    train = lambda: next(b for b in app.button if b.label == "Train and test the model")
+    assert train().disabled and any("Upload new measurements, new outcomes or both" in i.value for i in app.info)
+    app.get("file_uploader")[1].upload("same_outcomes.csv", outcomes, "text/csv").run()  # nothing new in it
+    assert train().disabled and any("add nothing new" in i.value for i in app.info)
     # New outcomes: one capacitor that was still running has since failed.
     frame = pd.read_csv(io.BytesIO(outcomes), dtype=str, keep_default_na=False)
     running = frame.index[frame["Failure_by_h"].eq("")][0]
@@ -458,7 +466,8 @@ def test_a_saved_model_is_trained_again_with_its_data_settings_and_new_outcomes(
     assert not app.exception, app.exception
     notes = " ".join(e.markdown[0].value for e in app.expander if e.label.startswith("File read with"))
     assert f"Outcomes: 0 new outcomes, {len(frame)} outcomes updated." in notes
-    next(b for b in app.button if b.label == "Train and test the model").click().run()
+    assert not train().disabled
+    train().click().run()
     assert not app.exception, app.exception
     assert app.text_input(key="caplife_rul_model_name").value == "Lab model"
     assert app.checkbox(key=f"caplife_rul_model_replace_{model_id}").value
