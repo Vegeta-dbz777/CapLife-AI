@@ -2,7 +2,7 @@
 
 The PDF is the page as the user sees it, in the page's order: the data and the split, the data used,
 the test on capacitors the model never saw (the model table and the page's own test chart), the
-verdict, and the remaining-life forecasts with every forecast capacitor's remaining-life chart. The
+and the verdict. The
 Excel workbook has every table in full. Charts are the page's Altair charts, exported as on Monitor
 and Predict's report.
 """
@@ -18,7 +18,7 @@ import pandas as pd
 from caplife.wording import count
 from caplife.monitor_report import BADGE_COLOURS, MESSAGE_COLOURS, _markup, _register_fonts, chart_png
 
-NOTE = ("Forecasts describe the uploaded capacitors and endpoint only; accuracy under other operating conditions, "
+NOTE = ("The test describes the uploaded capacitors and endpoint only; accuracy under other operating conditions, "
         "product series or endpoints is untested. A research prototype, not a maintenance or safety tool.")
 TAG_COLOURS = {**BADGE_COLOURS, "blue": ("#E7F0FB", "#1F5FAD")}
 
@@ -41,11 +41,7 @@ class TrainView:
     reasons: list[str]
     checks: str
     warnings: list[str]
-    forecast_message: str | None
-    forecasts: pd.DataFrame | None                  # as the page's table shows them
-    rul_charts: list[tuple[str, object]]            # (summary, chart) for every forecast capacitor
-    withheld: dict
-    withheld_note: str
+    unused_note: str | None                         # capacitors with readings but no outcome row
     tested: pd.DataFrame | None = None              # what the user's data covered
     turns: pd.DataFrame | None = None               # each experiment as the test, when tested in turn
     tested_note: str = ""
@@ -83,7 +79,6 @@ def pdf_bytes(view: TrainView) -> bytes:
                                                     **kw)
     title = style("title", 20, font="DejaVu-Bold", leading=24)
     h2 = style("h2", 14, font="DejaVu-Bold", spaceBefore=12, spaceAfter=6)
-    h3 = style("h3", 11.5, font="DejaVu-Bold", spaceBefore=10, spaceAfter=4)
     body = style("body", 8.6)
     caption = style("caption", 8, color=muted)
     cell = style("cell", 7.2, leading=9)
@@ -156,6 +151,8 @@ def pdf_bytes(view: TrainView) -> bytes:
              metric_row(view.data_metrics), Spacer(1, 6), para(view.split, caption)]
 
     story += [Paragraph("1 · Data used", h2), tags(view.tags), Spacer(1, 4), para(view.data_note, caption)]
+    if view.unused_note:
+        story += [Spacer(1, 4), para(view.unused_note, caption)]
     if view.excluded:
         story += [Spacer(1, 4), para(f"**{count(len(view.excluded), 'capacitor')} with outcomes could not be used**",
                                      caption), *reasons(view.excluded)]
@@ -177,19 +174,6 @@ def pdf_bytes(view: TrainView) -> bytes:
               Spacer(1, 4), para(view.checks, caption)]
     for warning in view.warnings:
         story += [Spacer(1, 4), message("warning", warning)]
-
-    story += [Paragraph("4 · Remaining-life forecasts", h2)]
-    if view.forecast_message:
-        story.append(para(view.forecast_message, body))
-    if view.forecasts is not None and len(view.forecasts):
-        story += [grid(view.forecasts), Spacer(1, 6)]
-    if view.rul_charts:
-        story.append(Paragraph("Remaining-life prediction over time", h3))
-        for summary, chart in view.rul_charts:
-            story.append(KeepTogether([para(summary, caption), Spacer(1, 3), chart_image(chart), Spacer(1, 8)]))
-    if view.withheld:
-        story += [para(f"**Forecast withheld for {count(len(view.withheld), 'capacitor')}**", caption),
-                  *reasons(view.withheld), para(view.withheld_note, caption)]
 
     def footer(canvas, document):
         canvas.saveState()
@@ -227,7 +211,7 @@ def xlsx_bytes(view: TrainView) -> bytes:
     info = [("Data", view.source), ("Generated", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")),
             *view.data_metrics, ("Split", view.split), ("Data used", " · ".join(text for _, text in view.tags)),
             ("Details", view.data_note), ("Verdict", view.verdict.replace("**", "")),
-            *(("Reason", r) for r in view.reasons), ("Checks", view.checks.removeprefix("Checks: ")), *(("Note", w) for w in view.warnings), ("About the forecasts", NOTE)]
+            *(("Reason", r) for r in view.reasons), ("Checks", view.checks.removeprefix("Checks: ")), *(("Note", w) for w in view.warnings), ("About the test", NOTE)]
     for row, (key, value) in enumerate(info, start=2):
         overview.write(row, 0, key, label)
         overview.write(row, 1, value, wrap)

@@ -983,3 +983,6 @@
    lets the mouse through: the points under it still show their pop-ups. A new drag still zooms. */
 [data-testid="stVegaLiteChart"] g.zoom_brush,
 [data-testid="stVegaLiteChart"] g.zoom_brush path { pointer-events: none; }
+
+/* Chart pop-ups: show each label in full ("EOL for Recorded Condition (h)") rather than cutting it short. */
+#vg-tooltip-element td.key { max-width: none !important; white-space: nowrap; }
