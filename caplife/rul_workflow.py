@@ -54,11 +54,11 @@ MODEL_LABELS = {
     "intercept_only": "Average lifetime only",
 }
 
-# Smallest calibration group for which an 80% split-conformal radius is finite:
-# ceil((n + 1) * 0.8) <= n first holds at n = 4.
-MIN_CALIBRATION_DEVICES = 4
+# At least five capacitors in each group, 15 in all. (An 80% split-conformal radius is finite from four
+# calibration capacitors, ceil((n + 1) * 0.8) <= n; five gives a little more to set it from.)
+MIN_CALIBRATION_DEVICES = 5
 MIN_TRAINING_DEVICES = 5
-MIN_TEST_DEVICES = 4
+MIN_TEST_DEVICES = 5
 # Release checks for the neural model on the held-out test group.
 MIN_TEST_FAILURES = 3
 MIN_TEST_COVERAGE = 0.7
