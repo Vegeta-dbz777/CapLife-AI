@@ -391,3 +391,15 @@ def test_actual_failure_ages_are_checked_against_the_predicted_range():
     assert page._failure_check(None, last) == ""
     last["End_of_life_reached"] = True
     assert page._failure_check(1010.0, last) == page.LIMIT_MET
+
+
+def test_a_capacitor_past_its_limit_gets_plain_words_on_the_remaining_life_chart():
+    import json
+    from caplife import six_rul_page as page
+    hours = [0.0, 100.0, 200.0]
+    assessment = pd.DataFrame({"Hours": hours, "RUL_low_h": [300.0, 100.0, 0.0], "RUL_median_h": [400.0, 150.0, 0.0],
+                               "RUL_high_h": [500.0, 200.0, 0.0], "End_of_life_reached": [False, False, True]})
+    spec = json.dumps(page._rul_chart(assessment, 212.0).to_dict())
+    assert "Limit Met at Latest Reading" in spec and "200 (limit already met)" in spec
+    assert "Not checked" in spec and "Limit Met at (h)" in spec
+    assert "200 \\u2013 200" not in spec and "0 \\u2013 0" not in spec  # no empty ranges

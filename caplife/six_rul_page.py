@@ -1077,6 +1077,8 @@ def _rul_chart(assessment: pd.DataFrame, actual_eol: float | None, changed_now: 
                      latest + float(now["RUL_high_h"])) for name, now in nows.items()}
     # End-of-life 80% ranges, shaded (grey when there is only the one prediction).
     for name, (low, mid, high) in ranges.items():
+        if bool(nows[name].get("End_of_life_reached", False)):
+            continue  # a limit already met: no range left to shade
         layers.append(alt.Chart(pd.DataFrame({"from": [low], "to": [high], "median": [mid],
                                               "range": [f"{low:,.0f} – {high:,.0f}"]})).mark_rect(
             color=colours[name] if changed else GREY, opacity=.18 if changed else .16).encode(
@@ -1090,6 +1092,11 @@ def _rul_chart(assessment: pd.DataFrame, actual_eol: float | None, changed_now: 
     # Every point's tooltip: what the point is, its age, the 80% ranges of the failure age and remaining life.
     past_tip = LIFE_TIP
     data = data.assign(point="Prediction for Recorded Condition")
+    if "End_of_life_reached" in data:  # readings at which a limit was already met: plain words, not 0 – 0
+        met = data["End_of_life_reached"].astype(bool)
+        data.loc[met, "point"] = "Limit Met at This Reading"
+        data.loc[met, "failure"] = [f"{age:,.0f} (limit already met)" for age in data.loc[met, "Hours"]]
+        data.loc[met, "range"] = "0 (limit already met)"
     layers += [
         alt.Chart(data).mark_area(color=PURPLE, opacity=.25).encode(
             x=x, y=alt.Y("RUL_low_h:Q", scale=scale), y2="RUL_high_h:Q", tooltip=NO_TOOLTIP),
@@ -1137,12 +1144,13 @@ def _rul_chart(assessment: pd.DataFrame, actual_eol: float | None, changed_now: 
                 x=x, y=alt.Y("median:Q", scale=scale), tooltip=NO_TOOLTIP),
         ]
         end = ranges[name][1]
+        end_title = ("Limit Met at (h)" if bool(now.get("End_of_life_reached", False))
+                     else f"EOL for {name} Conditions (h)")
         layers.append(alt.Chart(pd.DataFrame({"Hours": [end]})).mark_rule(
             color=colour if changed else GREY, strokeWidth=2.5, strokeDash=[4, 3] if recorded_line else [1, 0]).encode(
-            x=alt.X("Hours:Q", scale=hours_scale),
-            tooltip=[hour("Hours", f"EOL for {name} Conditions (h)")]))
+            x=alt.X("Hours:Q", scale=hours_scale), tooltip=[hour("Hours", end_title)]))
         hovers += _hoverable_rule(pd.DataFrame({"Hours": [end]}), alt.X("Hours:Q", scale=hours_scale),
-                                  [hour("Hours", f"EOL for {name} Conditions (h)")], colour if changed else GREY)
+                                  [hour("Hours", end_title)], colour if changed else GREY)
         # Points along the countdown, at 0%, 10%, ..., 100% of the predicted remaining life.
         mid, low, high = (float(now[k]) for k in ("RUL_median_h", "RUL_low_h", "RUL_high_h"))
         steps = mid * np.linspace(0, 1, 11)
@@ -1158,6 +1166,12 @@ def _rul_chart(assessment: pd.DataFrame, actual_eol: float | None, changed_now: 
                                                "low": low - mid, "high": high - mid}]), "low", "high")
         eol_tip = LIFE_TIP
         points = points.iloc[:-1]
+        if bool(now.get("End_of_life_reached", False)):
+            # A limit was already met at the latest reading: no countdown, and plain words instead of 0 – 0 ranges.
+            points = points.iloc[:0]
+            eol_point = eol_point.assign(point="Limit Met at Latest Reading",
+                                         failure=f"{latest:,.0f} (limit already met)",
+                                         range="0 (limit already met)")
         y_median = alt.Y("median:Q", scale=scale)
         layers += [alt.Chart(points).mark_point(color=colour, size=34, filled=True, opacity=1).encode(
                        x=x, y=y_median, tooltip=point_tip),
@@ -1178,14 +1192,20 @@ def _rul_chart(assessment: pd.DataFrame, actual_eol: float | None, changed_now: 
     if actual_eol is not None:
         low, _, high = ranges["Recorded"]
         check = _failure_check(actual_eol, recorded_now)
-        actual = pd.DataFrame({"Hours": [actual_eol], "point": ["Actual Failure"],
-                               "failure": [f"{low:,.0f} – {high:,.0f}"],
-                               "result": ["Inside the 80% range" if check == "Inside" else
-                                          "A limit was already met by the latest reading" if check == LIMIT_MET
-                                          else check.replace("Outside: ", "Outside the 80% range, ") + " it"]})
+        if check == LIMIT_MET:  # no remaining-life prediction was left to compare with the failure
+            actual = pd.DataFrame({"Hours": [actual_eol], "point": ["Actual Failure"],
+                                   "failure": [f"{latest:,.0f} (the latest reading)"],
+                                   "result": ["Not checked: a limit was already met at the latest reading, so "
+                                              "there was no remaining-life prediction to compare"]})
+            failure_title = "Limit Met at (h)"
+        else:
+            actual = pd.DataFrame({"Hours": [actual_eol], "point": ["Actual Failure"],
+                                   "failure": [f"{low:,.0f} – {high:,.0f}"],
+                                   "result": ["Inside the 80% range" if check == "Inside" else
+                                              check.replace("Outside: ", "Outside the 80% range, ") + " it"]})
+            failure_title = "Probable Failure Age (h)"
         actual_tip = [alt.Tooltip("point:N", title="Point"), hour("Hours", "Actual Failure Age (h)"),
-                      alt.Tooltip("failure:N", title="Probable Failure Age (h)"),
-                      alt.Tooltip("result:N", title="Result")]
+                      alt.Tooltip("failure:N", title=failure_title), alt.Tooltip("result:N", title="Result")]
         actual_x = alt.X("Hours:Q", scale=hours_scale)
         layers += [
             alt.Chart(actual).mark_rule(color=ACTUAL, strokeWidth=2.5, strokeDash=[3, 3]).encode(
