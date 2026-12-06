@@ -394,18 +394,23 @@ def _failure_check(actual: float | None, last: pd.Series) -> str:
         return ""
     if bool(last["End_of_life_reached"]):
         return LIMIT_MET
-    low, high = last["Hours"] + last["RUL_low_h"], last["Hours"] + last["RUL_high_h"]
+    # Compared in whole hours, as the ages are shown: a failure on the shown edge of the range is inside it.
+    low, high = round(last["Hours"] + last["RUL_low_h"]), round(last["Hours"] + last["RUL_high_h"])
+    actual = round(actual)
     if actual > high:
-        return f"Outside: {actual - high:,.0f} h after"
+        return f"Outside: {actual - high:,} h after"
     if actual < low:
-        return f"Outside: {low - actual:,.0f} h before"
+        return f"Outside: {low - actual:,} h before"
     return "Inside"
 
 
-def _fleet_table(results: dict, actual: dict | None = None) -> pd.DataFrame:
+def _fleet_table(results: dict, actual: dict | None = None, recorded: dict | None = None) -> pd.DataFrame:
+    """One row per capacitor. ``recorded`` holds the assessments with the recorded operating conditions, where
+    they differ (planned conditions): an actual failure age is checked against those, not against a what-if."""
     rows = []
     for device, (_, assessment) in results.items():
         last = assessment.iloc[-1]
+        recorded_last = (recorded or {}).get(device, (None, assessment))[1].iloc[-1]
         has_rul = "RUL_median_h" in assessment and pd.notna(last.get("RUL_median_h"))
         row = {
             "Capacitor": device,
@@ -425,7 +430,8 @@ def _fleet_table(results: dict, actual: dict | None = None) -> pd.DataFrame:
         if actual:  # the file records actual failure ages: check the predictions against them
             row["Actual Failure Age (h)"] = (f"{actual[str(device)]:,.0f}" if str(device) in actual
                                              else "")  # blank while it is still in service
-            row["Actual Failure vs 80% Range"] = _failure_check(actual.get(str(device)), last) if has_rul else ""
+            row["Actual Failure vs 80% Range"] = (_failure_check(actual.get(str(device)), recorded_last)
+                                                  if has_rul and pd.notna(recorded_last.get("RUL_median_h")) else "")
         if "Sudden_failure_chance" in assessment:  # a trained model that learned sudden failures
             chance = last.get("Sudden_failure_chance", np.nan)
             row["Sudden Failure (%)"] = 100 * chance if has_rul and pd.notna(chance) else np.nan
@@ -1587,7 +1593,9 @@ def render() -> None:
     all_limits = _device_limits(devices)
     planned = _device_conditions(devices)
     results = _assess(measurements, all_limits, planned)
-    fleet = _fleet_table(results, actual)
+    # Actual failure ages are checked against the predictions with the recorded conditions, not a what-if.
+    recorded = _assess(measurements, all_limits, {}) if actual and any(planned.values()) else None
+    fleet = _fleet_table(results, actual, recorded)
 
     custom = [device for device in devices if all_limits[device] != full_limits()]
     st.subheader("Fleet overview",
@@ -1607,7 +1615,8 @@ def render() -> None:
     if len(checked):
         fleet_metrics.append(("Inside 80% Range", f"{int(checked.eq('Inside').sum())} of {len(checked)}"))
         tips["Inside 80% Range"] = ("Capacitors whose actual failure age (from the file) fell inside the 80% range "
-                                    "of their predicted failure age. An honest 80% range holds about 8 in 10.")
+                                    "of their predicted failure age, predicted with the recorded operating conditions "
+                                    "(not changed ones). An honest 80% range holds about 8 in 10.")
     cards = st.columns(len(fleet_metrics))
     for card, (name, value) in zip(cards, fleet_metrics):
         card.metric(name, value, help=tips.get(name))
