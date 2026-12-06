@@ -10,8 +10,10 @@ import numpy as np
 import pandas as pd
 
 from caplife import arrhenius
-from caplife.six_rul import CONDITION_LABELS, condition_values, conditions_outside_training, full_limits
-from caplife.six_sim import CONDITION_COLUMNS, HEATING_KEY, RATED_TEMP_C, frequency_multiplier, ripple_heating
+from caplife.six_rul import (CONDITION_LABELS, condition_values, conditions_outside_training, core_temperature,
+                             full_limits)
+from caplife.six_sim import (CONDITION_COLUMNS, HEATING_KEY, RATED_TEMP_C, RIPPLE_HEATING_RANGE_K, frequency_multiplier,
+                             ripple_heating)
 
 # Inputs for planned conditions: column, label, unit, step.
 PLANNED_INPUTS = (
@@ -185,6 +187,22 @@ def with_planned(readings: pd.DataFrame, planned: dict, limits: dict | None = No
     return changed
 
 
+def ripple_heating_used(readings: pd.DataFrame, planned: dict | None = None) -> bool:
+    """Whether the series' core heating at the rated ripple current changes any core temperature the model uses for
+    one capacitor's readings (with ``planned`` conditions from its latest reading on, if any).
+
+    It does where a core temperature is estimated (no core temperature recorded, but a ripple current is), and where
+    a planned ripple current, rated ripple current or frequency moves a recorded one. A recorded core temperature
+    already contains the ripple heating, so otherwise the setting has no effect.
+    """
+    readings = readings.sort_values("Hours") if "Hours" in readings else readings
+    cores = []
+    for heating_k in RIPPLE_HEATING_RANGE_K:
+        changed = with_planned(readings, planned, {HEATING_KEY: heating_k}) if planned else readings
+        cores.append(core_temperature(condition_values(changed), heating_k))
+    return not np.allclose(*cores, equal_nan=True)
+
+
 def judgements(values: pd.Series) -> list[tuple[str, str, str]]:
     """(level, short label, message) for one set of conditions in user units; level 'error', 'warning' or 'info'."""
     derived = condition_values(pd.DataFrame([values]))
@@ -266,4 +284,4 @@ def describe(values: pd.Series) -> str:
 
 
 __all__ = ["CONDITION_LABELS", "PLANNED_INPUTS", "aging_rule_factor", "describe", "latest", "planned_core",
-           "judgements", "recorded_columns", "stress_notes", "summary_columns", "with_planned"]
+           "judgements", "recorded_columns", "ripple_heating_used", "stress_notes", "summary_columns", "with_planned"]

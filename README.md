@@ -44,6 +44,9 @@ current (default 5 K, a typical datasheet figure for 105 °C capacitors): ripple
 heating grows with the square of ripple over rated ripple current (less at
 higher frequencies), and it is used to estimate the core temperature when the
 data has none and to move a recorded one when the ripple current is changed.
+Its box is greyed out when it cannot change anything: when the data records the
+core temperature (which already includes the ripple heating) and no ripple
+current or frequency change is planned, or when no ripple current is recorded.
 The simulated training capacitors heat by 12 K and record their core
 temperature. The page also judges the conditions: voltage above or near rating,
 ripple above or near rating, high temperature, and conditions outside the

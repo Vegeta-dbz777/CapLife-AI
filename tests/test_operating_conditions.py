@@ -189,3 +189,17 @@ def test_planned_ripple_change_moves_the_core_by_the_series_heating():
     # The Arrhenius rule uses the same core: 100 -> 103.75 °C at 0.88 eV.
     assert np.isclose(conditions.aging_rule_factor(recorded, {"Ripple_A": 2.0}),
                       float(arrhenius.acceleration(100.0, 0.88, 103.75)))
+
+
+def test_core_heating_setting_is_used_only_where_it_can_change_a_core_temperature():
+    readings = pd.DataFrame({"Hours": [0.0, 500.0, 1000.0], "Ambient_C": 95.0, "Core_C": 98.0, "Voltage_V": 40.0,
+                             "Rated_V": 50.0, "Ripple_A": 1.0, "Rated_Ripple_A": 2.0, "Ripple_Hz": 120.0})
+    assert not conditions.ripple_heating_used(readings)  # a recorded core already includes the ripple heating
+    assert not conditions.ripple_heating_used(readings, {"Ambient_C": 85.0, "Voltage_V": 30.0})
+    assert conditions.ripple_heating_used(readings, {"Ripple_A": 2.0})  # moves the recorded core
+    assert conditions.ripple_heating_used(readings, {"Ripple_Hz": 10_000.0})
+    estimated = readings.drop(columns="Core_C")
+    assert conditions.ripple_heating_used(estimated)  # core estimated from ambient plus ripple heating
+    assert not conditions.ripple_heating_used(estimated.drop(columns="Ripple_A"))  # no ripple, nothing to heat
+    assert not conditions.ripple_heating_used(estimated.assign(Ripple_A=0.0))
+    assert conditions.ripple_heating_used(estimated.drop(columns="Ripple_A"), {"Ripple_A": 1.0})
