@@ -3,17 +3,29 @@
 A GRU reads up to the last ``WINDOW`` readings of one capacitor. Each indicator
 is expressed as the fraction of its end-of-life limit already used, so the
 network sees how quickly health is being consumed, and carries a flag saying
-whether it was measured at all and the limit it is measured against. Each
-reading also carries the operating conditions recorded with it (core and
-ambient temperature, applied over rated voltage, ripple over rated ripple
-current, operating frequency), each with a flag saying whether it was recorded.
-The conditions at the newest reading are taken to hold from then on, so a user
-can ask what happens under different planned conditions. Limits
+whether it was measured at all and the limit it is measured against.
+
+Temperature and voltage act through the Arrhenius equation by construction
+(``caplife.arrhenius``), separately for the two ways life ends:
+
+- **Wear-out** (capacitance, ESR, leakage reaching a limit) runs on an aging clock: each hour at the
+  recorded core temperature and voltage counts as the wear-out aging rate (Arrhenius relative to the
+  105 °C rating with the series' wear-out activation energy, times the cube of applied over rated voltage).
+- **Gas** (hydrogen, internal pressure, case expansion reaching a limit) runs on a gas clock: each hour
+  counts as the leakage current's Arrhenius factor (relative to 25 °C, with its own activation energy)
+  times the voltage ratio.
+
+The network reads the history's age on both clocks and predicts the remaining time to the wear-out
+limits on the aging clock and to the gas limits on the gas clock. Each is divided by its clock's rate at
+the newest conditions (taken to hold from then on) and remaining life is whichever comes first. A
+temperature change therefore changes the time to the wear-out limits by exactly the wear-out Arrhenius
+factor, and the time to the gas limits by the leakage current's. When temperature or voltage is not
+recorded, its factor is left out (taken as 1) and a flag says so; with neither, both clocks are real hours. Limits
 are the user's own (a capacitor series' tolerance): training capacitors get
 limits drawn at random from ``LIMIT_RANGES``, so the network predicts the time
 to whatever limits a user sets inside those ranges. During training, indicators
 are also hidden at random, and so are the operating conditions, so the network
-predicts from any combination of them. It outputs the 10th, 50th and 90th percentiles of log remaining life.
+predicts from any combination of them. It outputs the 10th, 50th and 90th percentiles of both remaining times.
 
 A second GRU forecasts each indicator's path from the latest reading to end of
 life: the fraction of its limit used at 10%, 20%, ..., 100% of the remaining
@@ -33,6 +45,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import sys
 from itertools import combinations
 from pathlib import Path
 
@@ -41,7 +55,8 @@ import pandas as pd
 import torch
 from torch import nn
 
-from caplife.six_sim import ATMOSPHERE_KPA, EOL_LIMITS, LIMIT_RANGES, SIGNALS, simulate_fleet
+from caplife import arrhenius
+from caplife.six_sim import ATMOSPHERE_KPA, EOL_LIMITS, LIMIT_RANGES, SIGNALS, frequency_multiplier, simulate_fleet
 
 WINDOW = 8
 MIN_READINGS = 3
@@ -62,15 +77,33 @@ CONDITION_LABELS = {"core_temperature": "Core temperature", "ambient_temperature
                     "voltage_ratio": "Applied / rated voltage", "ripple_ratio": "Ripple / rated ripple current",
                     "frequency": "Operating frequency"}
 # The ranges the simulated training capacitors cover, in the units shown to users.
-CONDITION_TRAINING_RANGES = {"core_temperature": (60.0, 125.0), "ambient_temperature": (60.0, 105.0),
+CONDITION_TRAINING_RANGES = {"core_temperature": (40.0, 125.0), "ambient_temperature": (40.0, 105.0),
                              "voltage_ratio": (0.5, 1.0), "ripple_ratio": (0.2, 1.3), "frequency": (100.0, 100_000.0)}
-STEP_FEATURES = ("log_age", "log_gap", *(f"{signal}_used" for signal in SIGNALS),
+# The networks read the conditions as two groups, each recorded or not: temperature (core, or ambient plus
+# ripple heating) and voltage (applied over rated).
+CONDITION_GROUPS = ("temperature", "voltage")
+STEP_FEATURES = ("log_equivalent_age", "log_equivalent_gap", *(f"{signal}_used" for signal in SIGNALS),
                  *(f"{signal}_measured" for signal in SIGNALS), *(f"{signal}_limit" for signal in SIGNALS),
-                 *CONDITIONS, *(f"{condition}_recorded" for condition in CONDITIONS), "padding")
+                 "log_gas_clock_age", "log_gas_clock_gap", "gas_to_aging_rate", "temperature_recorded",
+                 "voltage_recorded", "padding")
 N = len(SIGNALS)
-K = len(CONDITIONS)
+K = len(CONDITION_GROUPS)
 USED, MEASURED, LIMIT = slice(2, 2 + N), slice(2 + N, 2 + 2 * N), slice(2 + 2 * N, 2 + 3 * N)
-COND, COND_KNOWN = slice(2 + 3 * N, 2 + 3 * N + K), slice(2 + 3 * N + K, 2 + 3 * N + 2 * K)
+GAS, COND_KNOWN = 4 + 3 * N, slice(5 + 3 * N, 5 + 3 * N + K)
+# Columns that depend on which condition groups are used: age and gap on both clocks, gas ratio, the two flags.
+VARYING = np.array([0, 1, 2 + 3 * N, 3 + 3 * N, GAS, 5 + 3 * N, 6 + 3 * N])
+# The two ways life ends, each with its own clock: wear-out (aging clock) and gas (gas clock).
+MECHANISMS = ("wear-out", "gas")
+WEAR_SIGNALS = ("Capacitance_uF", "ESR_ohm", "Leakage_uA")
+GAS_SIGNALS = ("Case_Expansion_um", "H2_Generated_mL_STP", "Pressure_Abs_kPa")
+# The wear-out part of the network reads every column except the gas clock and the gas-to-aging ratio: the
+# remaining aging to the wear-out limits does not depend on the conditions ahead, so planned conditions change
+# its remaining life only through the Arrhenius aging rate.
+GAS_CLOCK_COLUMNS = (2 + 3 * N, 3 + 3 * N, GAS)
+WEAR_COLUMNS = np.array([i for i in range(len(STEP_FEATURES)) if i not in GAS_CLOCK_COLUMNS])
+# Condition variants: index 2 * temperature + voltage (0: neither used, 3: both).
+VARIANTS = 4
+ALL_RECORDED = VARIANTS - 1
 # The trend forecast gives each indicator at 10%, 20%, ..., 100% of the remaining life.
 HORIZON_POINTS = 10
 HORIZON_FRACTIONS = np.arange(1, HORIZON_POINTS + 1) / HORIZON_POINTS
@@ -113,8 +146,8 @@ def measured_signals(readings: pd.DataFrame) -> tuple[str, ...]:
 
 
 def full_limits(limits: dict | None = None) -> dict:
-    """The default limits with any user limits laid over them."""
-    return {**EOL_LIMITS, **(limits or {})}
+    """The default limits and activation energies with any user values laid over them."""
+    return {**EOL_LIMITS, **arrhenius.ACTIVATION_DEFAULTS, **(limits or {})}
 
 
 def _allowance(limits: dict) -> dict:
@@ -133,7 +166,8 @@ def limit_features(limits: dict | None = None) -> np.ndarray:
 def limits_outside_training(limits: dict | None) -> list[str]:
     """Limits outside the ranges the model was trained on."""
     limits = full_limits(limits)
-    return [key for key, (low, high) in LIMIT_RANGES.items() if not low - 1e-9 <= limits[key] <= high + 1e-9]
+    return [key for key, (low, high) in {**LIMIT_RANGES, **arrhenius.ACTIVATION_RANGES}.items()
+            if not low - 1e-9 <= limits[key] <= high + 1e-9]
 
 
 def value_at_fraction(signal: str, baseline: pd.Series, fraction, limits: dict | None = None):
@@ -218,13 +252,90 @@ def condition_values(readings: pd.DataFrame) -> pd.DataFrame:
     return values.ffill().bfill()
 
 
-def condition_features(values: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """Network inputs for ``condition_values``: scaled values (0 where unknown) and recorded flags."""
-    scaled = np.column_stack([(values["core_temperature"] - 85) / 20, (values["ambient_temperature"] - 85) / 20,
-                              values["voltage_ratio"] - 0.75, values["ripple_ratio"] - 0.75,
-                              np.log10(values["frequency"] / 120) / 3])
-    known = np.isfinite(scaled)
-    return np.where(known, scaled, 0.0), known.astype(float)
+RIPPLE_HEATING_K = 12.0  # core heating at the rated ripple current (the simulator's rule)
+
+
+def core_temperature(values: pd.DataFrame) -> np.ndarray:
+    """Core temperature at every reading: recorded, else ambient plus ripple heating, else ambient (NaN if none)."""
+    core = values["core_temperature"].to_numpy(dtype=float)
+    ripple = values["ripple_ratio"].to_numpy(dtype=float)
+    hz = values["frequency"].to_numpy(dtype=float)
+    with np.errstate(invalid="ignore"):
+        heating = RIPPLE_HEATING_K * (ripple / np.where(np.isfinite(hz), frequency_multiplier(np.nan_to_num(hz, nan=120.0)), 1.0)) ** 2
+    estimate = values["ambient_temperature"].to_numpy(dtype=float) + np.where(np.isfinite(heating), heating, 0.0)
+    return np.where(np.isfinite(core), core, estimate)
+
+
+def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Rates of both clocks and the gas-to-aging input at every reading, for each condition variant.
+
+    Returns ``rates`` (wear-out aging clock), ``gas`` and ``gas_rates`` (gas clock), each (readings, VARIANTS).
+    Variant ``2 * t + v`` uses the temperature when ``t`` and the voltage when ``v`` (and when they were
+    recorded); a group left out counts as factor 1. The gas clock runs at the leakage current's Arrhenius
+    factor (its own activation energy, relative to 25 °C) times the voltage ratio. ``gas`` is log10 of the gas
+    clock over the aging clock, centred on 2; 0 without temperature.
+    """
+    limits = full_limits(limits)
+    values = condition_values(readings)
+    core = core_temperature(values)
+    ratio = values["voltage_ratio"].to_numpy(dtype=float)
+    t_known, v_known = np.isfinite(core), np.isfinite(ratio)
+    heat = np.where(t_known, arrhenius.acceleration(np.nan_to_num(core, nan=arrhenius.WEAR_REFERENCE_C),
+                                                    limits[arrhenius.EA_WEAR_KEY], arrhenius.WEAR_REFERENCE_C), 1.0)
+    leak = np.where(t_known, arrhenius.leakage_factor(np.nan_to_num(core, nan=25.0), limits[arrhenius.EA_LEAKAGE_KEY]), 1.0)
+    volt = np.where(v_known, np.nan_to_num(ratio, nan=1.0), 1.0)
+    rates, gas = np.ones((len(readings), VARIANTS)), np.zeros((len(readings), VARIANTS))
+    gas_rates = np.ones((len(readings), VARIANTS))
+    for variant in range(VARIANTS):
+        use_t, use_v = bool(variant // 2), bool(variant % 2)
+        h = np.where(use_t, heat, 1.0)
+        v = np.where(use_v, volt, 1.0)
+        rates[:, variant] = h * v ** 3
+        gas_rates[:, variant] = np.where(use_t, leak, 1.0) * v
+        if use_t:
+            gas[:, variant] = np.where(t_known, np.log10(gas_rates[:, variant] / rates[:, variant]) - 2.0, 0.0)
+    return rates, gas, gas_rates
+
+
+def available_variant(readings: pd.DataFrame) -> int:
+    """The variant that uses every condition group recorded for this history."""
+    values = condition_values(readings)
+    t_known = bool(np.isfinite(core_temperature(values)).all())
+    v_known = bool(values["voltage_ratio"].notna().all())
+    return 2 * t_known + v_known
+
+
+def remaining_dose(hours: np.ndarray, rates: np.ndarray, ages: np.ndarray, end: float) -> np.ndarray:
+    """Equivalent aging hours from each of ``ages`` to ``end``: each reading's rate holds until the next
+    reading, the last one's from then on. ``rates`` is (readings,) or (readings, VARIANTS)."""
+    hours = np.asarray(hours, dtype=float)
+    rates = np.asarray(rates, dtype=float)
+    cumulative = np.concatenate([np.zeros((1, *rates.shape[1:])),
+                                 np.cumsum(np.diff(hours)[(...,) + (None,) * (rates.ndim - 1)] * rates[:-1], axis=0)])
+
+    def dose(t):
+        index = np.clip(np.searchsorted(hours, t, side="right") - 1, 0, len(hours) - 1)
+        return cumulative[index] + rates[index] * (np.asarray(t) - hours[index])[(...,) + (None,) * (rates.ndim - 1)]
+
+    return np.maximum(dose(np.asarray(end, dtype=float)) - dose(np.asarray(ages, dtype=float)), 0.0)
+
+
+def to_real_log(q: np.ndarray, rate: np.ndarray) -> np.ndarray:
+    """Percentiles of log(remaining aging + offset) to log(remaining real hours + offset), by the aging rate."""
+    rate = np.asarray(rate, dtype=float).reshape(-1, *([1] * (np.ndim(q) - 1)))
+    return np.log(np.maximum(np.exp(q) - RUL_OFFSET_H, 0.0) / rate + RUL_OFFSET_H)
+
+
+def combine_real(q: np.ndarray, rate: np.ndarray, gas_rate: np.ndarray) -> np.ndarray:
+    """Percentiles of log(remaining real hours + offset) from the network's two outputs (n, 2, 3): each
+    mechanism's remaining clock time over its clock rate, then whichever comes first (each percentile)."""
+    return np.minimum(to_real_log(q[:, 0], rate), to_real_log(q[:, 1], gas_rate))
+
+
+def real_log_torch(values: torch.Tensor, rate: torch.Tensor) -> torch.Tensor:
+    """``to_real_log`` for training (differentiable): (n, 3) percentiles, (n,) rates."""
+    return torch.log(torch.clamp(torch.exp(values) - RUL_OFFSET_H, min=0.0) / rate[:, None] + RUL_OFFSET_H)
+
 
 
 def conditions_outside_training(values: pd.Series) -> list[str]:
@@ -233,39 +344,86 @@ def conditions_outside_training(values: pd.Series) -> list[str]:
             if np.isfinite(values.get(name, np.nan)) and not low * 0.98 <= values[name] <= high * 1.02]
 
 
-def sequences(readings: pd.DataFrame, measured: tuple[str, ...] | None = None,
-              limits: dict | None = None) -> np.ndarray:
-    """One ``WINDOW`` × features array per reading from the third onward, using only past readings.
-
-    Indicators outside ``measured`` (default: those present in every reading) enter as zero
-    with their measured flag off.
-    """
-    measured = measured_signals(readings) if measured is None else tuple(measured)
-    mask = np.array([signal in measured for signal in SIGNALS], dtype=float)
-    age = (readings["Hours"] - readings["Hours"].iloc[0]).to_numpy(dtype=float)
-    gap = np.concatenate([[0.0], np.diff(age)])
-    past, newest = (np.nan_to_num(values) * mask for values in _network_inputs(readings, limits))
-    conditions, recorded = condition_features(condition_values(readings))
-    steps = np.column_stack([np.log1p(age / 1000), np.log1p(gap / 1000), past,
-                             np.tile(mask, (len(age), 1)), np.tile(limit_features(limits) * mask, (len(age), 1)),
-                             conditions, recorded, np.zeros(len(age))])
+def _windows(steps: np.ndarray, newest: np.ndarray | None = None) -> np.ndarray:
+    """The last ``WINDOW`` rows up to each reading from the third, padded at the start."""
     windows = []
     for end in range(MIN_READINGS - 1, len(steps)):
         window = steps[max(0, end - WINDOW + 1):end + 1].copy()
-        window[-1, USED] = newest[end]
+        if newest is not None:
+            window[-1, USED] = newest[end]
         if len(window) < WINDOW:
-            padding = np.zeros((WINDOW - len(window), steps.shape[1]))
-            padding[:, -1] = 1.0
-            window = np.vstack([padding, window])
+            padding = np.zeros((WINDOW - len(window), *steps.shape[1:]))
+            if newest is not None:
+                padding[:, -1] = 1.0
+            window = np.concatenate([padding, window])
         windows.append(window)
-    return np.asarray(windows, dtype=np.float32).reshape(-1, WINDOW, len(STEP_FEATURES))
+    return np.asarray(windows, dtype=np.float32).reshape(-1, WINDOW, *steps.shape[1:])
 
 
-def hide_indicators(x: np.ndarray, keep: np.ndarray, keep_conditions: np.ndarray | None = None) -> np.ndarray:
+def _varying_steps(readings: pd.DataFrame, rates: np.ndarray, gas: np.ndarray, gas_rates: np.ndarray,
+                   available: int) -> np.ndarray:
+    """(readings, VARIANTS, len(VARYING)) values of the condition-dependent columns for every variant."""
+    hours = (readings["Hours"] - readings["Hours"].iloc[0]).to_numpy(dtype=float)
+    out = np.zeros((len(readings), VARIANTS, len(VARYING)))
+    for variant in range(VARIANTS):
+        used = variant & available  # a group never recorded cannot be used
+        for column, clock in ((0, rates), (2, gas_rates)):
+            gap = np.concatenate([[0.0], np.diff(hours) * clock[:-1, used]])
+            out[:, variant, column] = np.log1p(np.cumsum(gap) / 1000)
+            out[:, variant, column + 1] = np.log1p(gap / 1000)
+        out[:, variant, 4] = gas[:, used]
+        out[:, variant, 5] = float(used // 2)
+        out[:, variant, 6] = float(used % 2)
+    return out
+
+
+def sequences(readings: pd.DataFrame, measured: tuple[str, ...] | None = None,
+              limits: dict | None = None, details: bool = False):
+    """One ``WINDOW`` × features array per reading from the third onward, using only past readings.
+
+    Indicators outside ``measured`` (default: those present in every reading) enter as zero
+    with their measured flag off. The arrays use every condition group recorded. With ``details``, also
+    returns the condition-dependent columns for every variant (windows, WINDOW, VARIANTS, len(VARYING)),
+    the rates of both clocks at each reading for every variant (each (readings, VARIANTS)) and the recorded
+    variant: ``(x, varying, rates, gas_rates, available)``.
+    """
+    measured = measured_signals(readings) if measured is None else tuple(measured)
+    mask = np.array([signal in measured for signal in SIGNALS], dtype=float)
+    past, newest = (np.nan_to_num(values) * mask for values in _network_inputs(readings, limits))
+    rates, gas, gas_rates = aging_rates(readings, limits)
+    available = available_variant(readings)
+    varying = _varying_steps(readings, rates, gas, gas_rates, available)
+    steps = np.zeros((len(readings), len(STEP_FEATURES)))
+    steps[:, USED], steps[:, MEASURED] = past, mask
+    steps[:, LIMIT] = limit_features(limits) * mask
+    steps[:, VARYING] = varying[:, available]
+    x = _windows(steps, newest)
+    if not details:
+        return x
+    return x, _windows(varying), rates, gas_rates, available
+
+
+def current_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Both clocks' rates (recorded conditions) at every reading from the third, to turn remaining clock time
+    into hours."""
+    rates, _, gas_rates = aging_rates(readings, limits)
+    variant = available_variant(readings)
+    return rates[MIN_READINGS - 1:, variant], gas_rates[MIN_READINGS - 1:, variant]
+
+
+def variant_of(keep_conditions: np.ndarray) -> np.ndarray:
+    """Variant index for (n, K) booleans saying which condition groups (temperature, voltage) to use."""
+    keep_conditions = np.asarray(keep_conditions, dtype=bool)
+    return 2 * keep_conditions[:, 0].astype(int) + keep_conditions[:, 1].astype(int)
+
+
+def hide_indicators(x: np.ndarray, keep: np.ndarray, keep_conditions: np.ndarray | None = None,
+                    varying: np.ndarray | None = None) -> np.ndarray:
     """Copy of full-indicator sequences with unkept indicators zeroed and flagged as not measured.
 
-    ``keep`` is (n, len(SIGNALS)) booleans, one row per sequence; ``keep_conditions`` (n, len(CONDITIONS))
-    likewise hides operating conditions (default: all kept).
+    ``keep`` is (n, len(SIGNALS)) booleans, one row per sequence; ``keep_conditions`` (n, K) says which
+    condition groups to use (default: as in ``x``), and then ``varying`` (from ``sequences(details=True)``)
+    supplies the condition-dependent columns of each variant.
     """
     hidden = x.copy()
     real = hidden[:, :, -1:] == 0  # padding rows stay all zero
@@ -274,9 +432,10 @@ def hide_indicators(x: np.ndarray, keep: np.ndarray, keep_conditions: np.ndarray
     hidden[:, :, LIMIT] *= keep
     hidden[:, :, MEASURED] = keep * real
     if keep_conditions is not None:
-        keep_conditions = keep_conditions[:, None, :].astype(hidden.dtype)
-        hidden[:, :, COND] *= keep_conditions
-        hidden[:, :, COND_KNOWN] *= keep_conditions
+        if varying is None:
+            raise ValueError("Hiding operating conditions needs the varying columns of every variant.")
+        chosen = variant_of(keep_conditions)
+        hidden[:, :, VARYING] = varying[np.arange(len(x)), :, chosen, :]
     return hidden
 
 
@@ -309,18 +468,26 @@ def _random_masks(rng: np.random.Generator, n: int) -> np.ndarray:
 
 
 class SixRULNet(nn.Module):
-    """GRU encoder with a head that returns ordered 10th, 50th and 90th percentiles of log RUL."""
+    """Two GRU encoders, one per mechanism, each with a head returning ordered 10th, 50th and 90th percentiles
+    of log(remaining clock time + offset): wear-out on the aging clock (reading ``WEAR_COLUMNS``) and gas on the
+    gas clock (reading every column). Output (n, 2, 3)."""
 
     def __init__(self, hidden: int = HIDDEN):
         super().__init__()
-        self.rnn = nn.GRU(len(STEP_FEATURES), hidden, batch_first=True)
+        self.rnn = nn.GRU(len(WEAR_COLUMNS), hidden, batch_first=True)
         self.head = nn.Sequential(nn.Linear(hidden, hidden), nn.ReLU(), nn.Linear(hidden, 3))
+        self.gas_rnn = nn.GRU(len(STEP_FEATURES), hidden, batch_first=True)
+        self.gas_head = nn.Sequential(nn.Linear(hidden, hidden), nn.ReLU(), nn.Linear(hidden, 3))
+        self.register_buffer("wear_columns", torch.from_numpy(WEAR_COLUMNS), persistent=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        _, state = self.rnn(x)
-        median, below, above = self.head(state[-1]).unbind(-1)
         softplus = nn.functional.softplus
-        return torch.stack([median - softplus(below), median, median + softplus(above)], dim=-1)
+        out = []
+        for rnn, head, inputs in ((self.rnn, self.head, x[:, :, self.wear_columns]), (self.gas_rnn, self.gas_head, x)):
+            _, state = rnn(inputs)
+            median, below, above = head(state[-1]).unbind(-1)
+            out.append(torch.stack([median - softplus(below), median, median + softplus(above)], dim=-1))
+        return torch.stack(out, dim=1)
 
 
 class TrajectoryNet(nn.Module):
@@ -349,16 +516,61 @@ def _future_fractions(frame: pd.DataFrame, when: np.ndarray, hours: np.ndarray, 
     return current_limit_used(both, limits).to_numpy(dtype=float)[1:].reshape(*when.shape, N)
 
 
+def capacitor_limits(meta: dict) -> dict:
+    """A simulated capacitor's end-of-life limits and its activation energies, as a user would enter them."""
+    limits = {key[len("limit_"):]: value for key, value in meta.items() if key.startswith("limit_")}
+    return {**limits, arrhenius.EA_WEAR_KEY: meta["ea_wear_ev"], arrhenius.EA_LEAKAGE_KEY: meta["ea_leakage_ev"]}
+
+
+def mechanism_ends(hours: np.ndarray, truth: dict, limits: dict) -> tuple[tuple[float, bool], tuple[float, bool]]:
+    """When the noise-free trajectory first meets a wear-out limit and a gas limit: ``((age, reached), ...)``
+    for wear-out and gas; an end not reached within the simulated span gives that span's end, unreached."""
+    limits = full_limits(limits)
+    tolerance = 1e-9
+    base = {name: values[0] for name, values in truth.items()}
+    wear = ((100 * (1 - truth["Capacitance_uF"] / base["Capacitance_uF"]) >= limits["capacitance_loss_pct"] - tolerance)
+            | (truth["ESR_ohm"] / base["ESR_ohm"] >= limits["esr_ratio"] - tolerance)
+            | (truth["Leakage_uA"] / base["Leakage_uA"] >= limits["leakage_ratio"] - tolerance))
+    gas = ((truth["Case_Expansion_um"] - base["Case_Expansion_um"] >= limits["expansion_um"] - tolerance)
+           | (truth["H2_Generated_mL_STP"] - base["H2_Generated_mL_STP"] >= limits["h2_ml"] - tolerance)
+           | (truth["Pressure_Abs_kPa"] >= limits["pressure_abs_kpa"] - tolerance))
+    ends = []
+    for hit in (wear, gas):
+        hit = hit.copy()
+        hit[0] = False
+        index = np.flatnonzero(hit)
+        ends.append((float(hours[index[0]]), True) if index.size else (float(hours[-1]), False))
+    return ends[0], ends[1]
+
+
 def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_share: float = 0.0) -> dict:
-    """Simulated capacitors with network inputs, log RUL targets and future-fraction targets."""
-    parts = {"x": [], "y": [], "path": [], "devices": []}
+    """Simulated capacitors with network inputs and targets.
+
+    ``x`` uses every condition group, ``varying`` holds the condition-dependent columns of every variant;
+    ``y`` is log(remaining real hours + offset); ``y_wear`` and ``y_gas`` (examples, VARIANTS) are
+    log(remaining clock time + offset) to the wear-out limits on the aging clock and to the gas limits on the
+    gas clock, for each variant; ``reached`` (examples, 2) says whether each was reached in the simulated span
+    (else the target is a lower bound); ``rate`` and ``gas_rate`` (examples, VARIANTS) are the clocks' rates
+    at the reading, and ``path`` the future fractions of each limit.
+    """
+    parts = {"x": [], "varying": [], "y": [], "y_wear": [], "y_gas": [], "reached": [], "rate": [], "gas_rate": [],
+             "path": [], "devices": []}
 
     def collect(frame, meta, hours, truth):
-        limits = {key[len("limit_"):]: value for key, value in meta.items() if key.startswith("limit_")}
-        ages = frame["Hours"].to_numpy(dtype=float)[MIN_READINGS - 1:]
+        limits = capacitor_limits(meta)
+        x, varying, rates, gas_rates, _ = sequences(frame, SIGNALS, limits, details=True)
+        reading_hours = frame["Hours"].to_numpy(dtype=float)
+        ages = reading_hours[MIN_READINGS - 1:]
         remaining = meta["eol_h"] - ages
-        parts["x"].append(sequences(frame, SIGNALS, limits))
+        (wear_end, wear_reached), (gas_end, gas_reached) = mechanism_ends(hours, truth, limits)
+        parts["x"].append(x)
+        parts["varying"].append(varying)
         parts["y"].append(np.log(remaining + RUL_OFFSET_H))
+        parts["y_wear"].append(np.log(remaining_dose(reading_hours, rates, ages, wear_end) + RUL_OFFSET_H))
+        parts["y_gas"].append(np.log(remaining_dose(reading_hours, gas_rates, ages, gas_end) + RUL_OFFSET_H))
+        parts["reached"].append(np.tile([wear_reached, gas_reached], (len(ages), 1)))
+        parts["rate"].append(rates[MIN_READINGS - 1:])
+        parts["gas_rate"].append(gas_rates[MIN_READINGS - 1:])
         when = ages[:, None] + remaining[:, None] * HORIZON_FRACTIONS[None, :]
         parts["path"].append(_future_fractions(frame, when, hours, truth, limits))
         parts["devices"] += [meta["Cap_ID"]] * len(ages)
@@ -366,14 +578,45 @@ def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_shar
     measurements, meta = simulate_fleet(n, seed, prefix=prefix, vary_limits=vary_limits, on_truth=collect,
                                         near_end_share=near_end_share)
     return {"measurements": measurements, "meta": meta, "x": np.concatenate(parts["x"]),
+            "varying": np.concatenate(parts["varying"]).astype(np.float32),
             "y": np.concatenate(parts["y"]).astype(np.float32),
+            "y_wear": np.concatenate(parts["y_wear"]).astype(np.float32),
+            "y_gas": np.concatenate(parts["y_gas"]).astype(np.float32),
+            "reached": np.concatenate(parts["reached"]),
+            "rate": np.concatenate(parts["rate"]), "gas_rate": np.concatenate(parts["gas_rate"]),
             "path": np.concatenate(parts["path"]).astype(np.float32), "devices": np.asarray(parts["devices"])}
+
+
+def _inputs(data: dict, keep: np.ndarray, keep_conditions: np.ndarray | None):
+    """Network inputs with these indicators and condition groups, and each example's two clock rates."""
+    conditions = np.ones((len(data["x"]), K), bool) if keep_conditions is None else keep_conditions
+    variant = variant_of(conditions)
+    x = hide_indicators(data["x"], keep, conditions, data["varying"])
+    rows = np.arange(len(x))
+    return x, data["rate"][rows, variant], data["gas_rate"][rows, variant]
+
+
+def _real_quantiles(net: nn.Module, data: dict, keep: np.ndarray, keep_conditions: np.ndarray | None = None):
+    """Inputs and percentiles of log(remaining real hours + offset) for these indicators and conditions."""
+    x, rate, gas_rate = _inputs(data, keep, keep_conditions)
+    return x, combine_real(_predict(net, x), rate, gas_rate)
 
 
 def _pinball(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     levels = torch.tensor(QUANTILES, dtype=prediction.dtype)
     error = target[:, None] - prediction
     return torch.maximum(levels * error, (levels - 1) * error).mean()
+
+
+def _mechanism_pinball(prediction: torch.Tensor, target: torch.Tensor, keep: torch.Tensor | None = None) -> torch.Tensor:
+    """Pinball loss of both mechanisms' percentiles (n, 2, 3) against ``target`` (n, 4): the two clock-time
+    targets, then whether each was reached; an unreached one is a lower bound, so only predictions below it
+    count."""
+    levels = torch.tensor(QUANTILES, dtype=prediction.dtype)
+    error = target[:, :2, None] - prediction
+    reached = target[:, 2:, None] > 0.5
+    loss = torch.where(reached, torch.maximum(levels * error, (levels - 1) * error), levels * torch.relu(error))
+    return loss.mean()
 
 
 def _path_pinball(prediction: torch.Tensor, target: torch.Tensor, keep: torch.Tensor) -> torch.Tensor:
@@ -431,19 +674,32 @@ def _to_hours(values: np.ndarray) -> np.ndarray:
     return np.maximum(np.exp(values) - RUL_OFFSET_H, 0.0)
 
 
-def _fit(net: nn.Module, loss_fn, x_train, target_train, x_val, target_val, rng, epochs: int):
+def _targets(data: dict, key: str, conditions: np.ndarray) -> np.ndarray:
+    """The target for each example. ``"mechanisms"``: both remaining clock times for the condition groups used,
+    and whether each was reached (n, 4)."""
+    if key == "mechanisms":
+        rows, variant = np.arange(len(conditions)), variant_of(conditions)
+        return np.column_stack([data["y_wear"][rows, variant], data["y_gas"][rows, variant],
+                                data["reached"].astype(np.float32)]).astype(np.float32)
+    return data[key]
+
+
+def _fit(net: nn.Module, loss_fn, train_data: dict, val: dict, key: str, rng, epochs: int):
     """Adam with plateau learning-rate decay and early stopping on a fixed validation mix."""
-    keep_val = _random_masks(rng, len(x_val))
-    x_v = torch.from_numpy(hide_indicators(x_val, keep_val, _random_condition_masks(rng, len(x_val))))
-    t_v, k_v = torch.from_numpy(target_val), torch.from_numpy(keep_val)
-    t_t = torch.from_numpy(target_train)
+    keep_val = _random_masks(rng, len(val["x"]))
+    cond_val = _random_condition_masks(rng, len(val["x"]))
+    x_v = torch.from_numpy(hide_indicators(val["x"], keep_val, cond_val, val["varying"]))
+    t_v, k_v = torch.from_numpy(_targets(val, key, cond_val)), torch.from_numpy(keep_val)
+    x_train = train_data["x"]
     optimizer = torch.optim.Adam(net.parameters(), lr=3e-3)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.5, patience=4)
     best, best_state, stale, best_epoch = math.inf, None, 0, 0
     for epoch in range(epochs):
         net.train()
         keep = _random_masks(rng, len(x_train))  # new hidden indicators and conditions every epoch
-        x_t = torch.from_numpy(hide_indicators(x_train, keep, _random_condition_masks(rng, len(x_train))))
+        conditions = _random_condition_masks(rng, len(x_train))
+        x_t = torch.from_numpy(hide_indicators(x_train, keep, conditions, train_data["varying"]))
+        t_t = torch.from_numpy(_targets(train_data, key, conditions))
         k_t = torch.from_numpy(keep)
         for batch in torch.from_numpy(rng.permutation(len(x_t))).split(512):
             optimizer.zero_grad()
@@ -452,10 +708,12 @@ def _fit(net: nn.Module, loss_fn, x_train, target_train, x_val, target_val, rng,
             optimizer.step()
         net.eval()
         with torch.no_grad():
-            val = float(loss_fn(net(x_v), t_v, k_v))
-        scheduler.step(val)
-        if val < best - 1e-5:
-            best, best_state, stale, best_epoch = val, {k: v.clone() for k, v in net.state_dict().items()}, 0, epoch + 1
+            val_loss = float(loss_fn(net(x_v), t_v, k_v))
+        scheduler.step(val_loss)
+        if os.environ.get("CAPLIFE_TRAINING_LOG"):
+            print(f"epoch {epoch + 1}: validation {val_loss:.5f}", file=sys.stderr, flush=True)
+        if val_loss < best - 1e-5:
+            best, best_state, stale, best_epoch = val_loss, {k: v.clone() for k, v in net.state_dict().items()}, 0, epoch + 1
         else:
             stale += 1
             if stale >= 12:
@@ -510,7 +768,7 @@ def path_adjustment(path_net: nn.Module, cal: dict, rng: np.random.Generator) ->
     """
     n = len(cal["x"])
     keep = _random_masks(rng, n)
-    predicted = _predict(path_net, hide_indicators(cal["x"], keep, _random_condition_masks(rng, n)))
+    predicted = _predict(path_net, hide_indicators(cal["x"], keep, _random_condition_masks(rng, n), cal["varying"]))
     adjust = np.zeros((HORIZON_POINTS, N))
     for index in range(N):
         rows = keep[:, index]
@@ -529,7 +787,7 @@ def trajectory_metrics(path_net: nn.Module, data: dict, path_adjust: np.ndarray)
         for label, subset in (("all six", SIGNALS), ("capacitance, ESR, leakage", COMMON_SUBSET)):
             keep = np.tile(_subset_mask(subset), (len(test["x"]), 1))
             for suffix, conditions in (("", None), (", no operating conditions", no_conditions(len(test["x"])))):
-                p = _predict(path_net, hide_indicators(test["x"], keep, conditions))
+                p = _predict(path_net, _inputs(test, keep, conditions)[0])
                 p[..., 0] -= path_adjust
                 p[..., 2] += path_adjust
                 metrics[f"{name}, {label}{suffix}"] = _path_metrics(p, test["path"], _subset_mask(subset))
@@ -551,17 +809,19 @@ def train(output: Path, seed: int = 7, epochs: int = 80, hidden: int = HIDDEN) -
     rng = np.random.default_rng(seed)
 
     net = SixRULNet(hidden)
-    best, best_epoch = _fit(net, lambda q, y, keep: _pinball(q, y), train_data["x"], train_data["y"],
-                            val["x"], val["y"], rng, epochs)
+    best, best_epoch = _fit(net, _mechanism_pinball, train_data, val, "mechanisms", rng, epochs)
     path_net = TrajectoryNet(hidden)
-    path_best, path_epoch = _fit(path_net, _path_pinball, train_data["x"], train_data["path"],
-                                 val["x"], val["path"], rng, epochs)
+    path_best, path_epoch = _fit(path_net, _path_pinball, train_data, val, "path", rng, epochs)
     x_train = train_data["x"]
     train_used = x_train[:, :, USED][x_train[:, :, -1] == 0]
     training = {
         "hidden": hidden,
-        "model": f"SixRULNet GRU, hidden {hidden}, quantile outputs (10th, 50th, 90th percentile of log RUL), "
-                 "trained with randomly hidden indicators and operating conditions and random end-of-life limits",
+        "model": f"SixRULNet GRU, hidden {hidden}, quantile outputs (10th, 50th, 90th percentile) for two "
+                 "mechanisms: remaining time to the wear-out limits on the aging clock (wear-out Arrhenius, 105 °C "
+                 "reference, cube of the voltage ratio) and to the gas limits on the gas clock (leakage-current "
+                 "Arrhenius, 25 °C reference, times the voltage ratio); each over its clock rate, whichever comes "
+                 "first; trained with randomly hidden indicators and operating conditions, random end-of-life "
+                 "limits and activation energies",
         "trajectory_model": f"TrajectoryNet GRU, hidden {hidden}: 10th, 50th and 90th percentiles of each "
                             f"indicator's fraction of its limit at {HORIZON_POINTS} points to end of life",
         "training_seed": seed, "best_epoch": best_epoch, "validation_pinball": round(best, 5),
@@ -604,35 +864,41 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
     # the nearest parameter is to its limit (below 80%, 80-95%, within 5%), over every calibration reading with
     # each capacitor counting equally (see _conformal_by_capacitor).
     cal = data["calibration"]
-    # Each capacitor is scored twice, with all operating conditions recorded and with none, so the
-    # ranges hold whether or not a user records them.
+    # Each capacitor is scored with all operating conditions recorded and again with none, and each case has
+    # its own calibration (Mondrian by conditions): with a recorded temperature, time runs in equivalent aging
+    # hours and the errors differ from those in real hours.
     adjustments, mid_adjustments, near_adjustments = {}, {}, {}
+    bare_adjustments, bare_mid_adjustments, bare_near_adjustments = {}, {}, {}
     by_subset, custom_by_subset, bare_by_subset = {}, {}, {}
     n_cal = len(cal["x"])
-    devices = np.concatenate([cal["devices"], np.char.add(cal["devices"].astype(str), "|bare")])
     for subset in SUBSETS:
         keep = np.tile(_subset_mask(subset), (n_cal, 1))
-        x_cal = np.concatenate([hide_indicators(cal["x"], keep), hide_indicators(cal["x"], keep, no_conditions(n_cal))])
-        q_cal = _predict(net, x_cal)
-        y_cal = np.concatenate([cal["y"], cal["y"]])
-        scores = np.maximum(q_cal[:, 0] - y_cal, y_cal - q_cal[:, 2])
-        nearest = x_cal[:, -1, USED].max(axis=1)
-        near, mid = nearest >= NEAR_LIMIT, (nearest >= MID_LIMIT) & (nearest < NEAR_LIMIT)
-        far = ~near & ~mid
-        adjustment = _conformal_by_capacitor(scores[far], devices[far])
-        mid_adjustment = _conformal_by_capacitor(scores[mid], devices[mid]) if mid.sum() >= 30 else adjustment
-        near_adjustment = _conformal_by_capacitor(scores[near], devices[near]) if near.sum() >= 30 else mid_adjustment
         key = subset_key(subset)
-        adjustments[key], mid_adjustments[key], near_adjustments[key] = (
-            round(adjustment, 6), round(mid_adjustment, 6), round(near_adjustment, 6))
+        stages = {}
+        for conditions, stores in ((None, (adjustments, mid_adjustments, near_adjustments)),
+                                   (no_conditions(n_cal), (bare_adjustments, bare_mid_adjustments,
+                                                           bare_near_adjustments))):
+            x_cal, q_cal = _real_quantiles(net, cal, keep, conditions)
+            y_cal = cal["y"]
+            scores = np.maximum(q_cal[:, 0] - y_cal, y_cal - q_cal[:, 2])
+            nearest = x_cal[:, -1, USED].max(axis=1)
+            near, mid = nearest >= NEAR_LIMIT, (nearest >= MID_LIMIT) & (nearest < NEAR_LIMIT)
+            far = ~near & ~mid
+            devices = cal["devices"]
+            adjustment = _conformal_by_capacitor(scores[far], devices[far])
+            mid_adjustment = _conformal_by_capacitor(scores[mid], devices[mid]) if mid.sum() >= 30 else adjustment
+            near_adjustment = (_conformal_by_capacitor(scores[near], devices[near]) if near.sum() >= 30
+                               else mid_adjustment)
+            for store, value in zip(stores, (adjustment, mid_adjustment, near_adjustment)):
+                store[key] = round(value, 6)
+            stages[conditions is None] = (adjustment, mid_adjustment, near_adjustment)
         for name, store, conditions in (("test", by_subset, True), ("test_custom", custom_by_subset, True),
                                         ("test", bare_by_subset, False)):
             test = data[name]
             n_test = len(test["x"])
-            x_test = hide_indicators(test["x"], np.tile(_subset_mask(subset), (n_test, 1)),
-                                     None if conditions else no_conditions(n_test))
-            q = _predict(net, x_test)
-            pad = _stage_pad(x_test, adjustment, mid_adjustment, near_adjustment)
+            x_test, q = _real_quantiles(net, test, np.tile(_subset_mask(subset), (n_test, 1)),
+                                        None if conditions else no_conditions(n_test))
+            pad = _stage_pad(x_test, *stages[conditions])
             store[key] = _metrics(np.exp(test["y"]) - RUL_OFFSET_H, _to_hours(q[:, 0] - pad),
                                   _to_hours(q[:, 1]), _to_hours(q[:, 2] + pad))
 
@@ -641,7 +907,7 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
 
     # Accuracy by how close the nearest parameter already is to its limit (random-limit test capacitors).
     custom = data["test_custom"]
-    q = _predict(net, custom["x"])
+    q = _real_quantiles(net, custom, np.ones((len(custom["x"]), N), bool))[1]
     full = subset_key(SIGNALS)
     nearest = custom["x"][:, -1, USED].max(axis=1)
     adjustment = _stage_pad(custom["x"], adjustments[full], mid_adjustments[full], near_adjustments[full])
@@ -667,7 +933,17 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
                   for name, (n, fleet_seed, vary, near) in SPLITS.items() if name in data}
     return {
         **{key: training[key] for key in ("hidden", "model")},
-        "conditions": list(CONDITIONS), "condition_training_ranges": CONDITION_TRAINING_RANGES,
+        "conditions": list(CONDITIONS), "condition_groups": list(CONDITION_GROUPS),
+        "condition_training_ranges": CONDITION_TRAINING_RANGES,
+        "temperature_law": {"kind": "Arrhenius", "wear_reference_c": arrhenius.WEAR_REFERENCE_C,
+                            "leakage_reference_c": arrhenius.LEAKAGE_REFERENCE_C,
+                            "activation_defaults_ev": arrhenius.ACTIVATION_DEFAULTS,
+                            "activation_training_ranges_ev": arrhenius.ACTIVATION_RANGES,
+                            "voltage_exponent": 3,
+                            "mechanisms": {"wear-out": {"limits": list(WEAR_SIGNALS),
+                                                        "clock": "wear-out Arrhenius (105 °C reference) x (V/Vr)^3"},
+                                           "gas": {"limits": list(GAS_SIGNALS),
+                                                   "clock": "leakage-current Arrhenius (25 °C reference) x V/Vr"}}},
         "trajectory_model": training["trajectory_model"],
         "training_data": "Simulated capacitors from caplife.six_sim; not real measurements",
         "signals": list(SIGNALS), "step_features": list(STEP_FEATURES), "window": WINDOW,
@@ -679,6 +955,9 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
         "conformal_adjustment_log_mid_by_subset": mid_adjustments,
         "near_limit_fraction": NEAR_LIMIT,
         "conformal_adjustment_log_near_limit_by_subset": near_adjustments,
+        "conformal_adjustment_log_without_conditions_by_subset": bare_adjustments,
+        "conformal_adjustment_log_mid_without_conditions_by_subset": bare_mid_adjustments,
+        "conformal_adjustment_log_near_limit_without_conditions_by_subset": bare_near_adjustments,
         "trajectory_conformal_adjustment": np.round(path_adjust, 6).tolist(),
         "fleets": {**(fleets or {}), **fleet_info},
         **{key: training[key] for key in ("training_seed", "best_epoch", "validation_pinball", "trajectory_best_epoch",
@@ -717,6 +996,11 @@ class SixRULModel:
         # Models calibrated before the 80-95% stage had its own widening use the far one there.
         self.mid_adjustments = self.metadata.get("conformal_adjustment_log_mid_by_subset", self.adjustments)
         self.mid_limit = self.metadata.get("mid_limit_fraction", self.near_limit)
+        # Separate calibration for histories without operating conditions (older models: the same one).
+        self.bare_adjustments = tuple(
+            self.metadata.get(f"conformal_adjustment_log{stage}_without_conditions_by_subset", fallback)
+            for stage, fallback in (("", self.adjustments), ("_mid", self.mid_adjustments),
+                                    ("_near_limit", self.near_adjustments)))
         self.train_max = np.asarray(self.metadata["limit_used_training_range"]["max"])
 
     def metrics_for(self, measured, with_conditions: bool = True) -> dict:
@@ -736,6 +1020,25 @@ class SixRULModel:
                              "(where measured) to serve as a baseline.")
         return readings, measured
 
+    def real_quantiles(self, readings: pd.DataFrame, measured, limits) -> np.ndarray:
+        """Percentiles of log(remaining real hours + offset) at every reading from the third, before calibration:
+        each mechanism's remaining clock time over its Arrhenius clock rate at that reading, whichever is first."""
+        q = _predict(self.net, sequences(readings, measured, limits))
+        return combine_real(q, *current_rates(readings, limits))
+
+    def interval_pad(self, readings: pd.DataFrame, key: str, nearest: np.ndarray) -> np.ndarray:
+        """The calibrated widening of each 80% range in log space, by how close the nearest parameter is to its
+        limit and by which operating conditions the history records (with some but not all: the wider)."""
+        def stage(far, mid, near):
+            return np.where(nearest >= self.near_limit, near[key],
+                            np.where(nearest >= self.mid_limit, mid[key], far[key]))
+        recorded = stage(self.adjustments, self.mid_adjustments, self.near_adjustments)
+        variant = available_variant(readings)
+        if variant == ALL_RECORDED:
+            return recorded
+        bare = stage(*self.bare_adjustments)
+        return bare if variant == 0 else np.maximum(recorded, bare)
+
     def assess(self, readings: pd.DataFrame, measured: tuple[str, ...] | None = None,
                limits: dict | None = None) -> pd.DataFrame:
         """Health and remaining life at every reading from the third onward, each using only past readings.
@@ -751,15 +1054,15 @@ class SixRULModel:
         columns = [SIGNALS.index(signal) for signal in measured]
         rows = []
         if len(readings) >= MIN_READINGS:
-            q = _predict(self.net, sequences(readings, measured, limits))
+            q = self.real_quantiles(readings, measured, limits)
             # Remaining life can only grow when a limit is loosened, so it is never predicted below that
             # for the limits tightened to the defaults (each quantile is monotone in the limits).
-            floor = {key: min(value, EOL_LIMITS[key]) for key, value in full_limits(limits).items()}
+            floor = {key: (min(value, EOL_LIMITS[key]) if key in EOL_LIMITS else value)
+                     for key, value in full_limits(limits).items()}
             if floor != full_limits(limits):
-                q = np.maximum(q, _predict(self.net, sequences(readings, measured, floor)))
+                q = np.maximum(q, self.real_quantiles(readings, measured, floor))
             nearest = seen.to_numpy()[MIN_READINGS - 1:].max(axis=1)
-            pad = np.where(nearest >= self.near_limit, self.near_adjustments[key],
-                           np.where(nearest >= self.mid_limit, self.mid_adjustments[key], self.adjustments[key]))
+            pad = self.interval_pad(readings, key, nearest)
             low, mid, high = _to_hours(q[:, 0] - pad), _to_hours(q[:, 1]), _to_hours(q[:, 2] + pad)
         for index in range(len(readings)):
             fractions = used.iloc[index]
@@ -819,7 +1122,7 @@ def example_fleet(seed: int = 2027, devices_per_cause: int = 2) -> tuple[pd.Data
     Two capacitors per end-of-life cause are taken from a larger simulated fleet, each cut off at a
     different stage of its life, so the example shows every failure mode and a range of health.
     """
-    measurements, meta = simulate_fleet(120, seed, prefix="POOL")
+    measurements, meta = simulate_fleet(300, seed, prefix="POOL")  # about 13% end by gas: enough of each gas cause
     meta = meta.assign(cause=meta["eol_cause"].str.split(", ").str[0])
     chosen = pd.concat([meta.loc[meta["cause"].eq(cause)].head(devices_per_cause)
                         for cause in EOL_CAUSES])

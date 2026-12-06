@@ -5,7 +5,8 @@ import pandas as pd
 
 from caplife import operating_conditions as conditions
 from caplife.file_reader import _LOOKUP, _key
-from caplife.six_rul import COND, COND_KNOWN, K, SixRULModel, condition_values, hide_indicators, sequences
+from caplife import arrhenius
+from caplife.six_rul import COND_KNOWN, GAS, K, SixRULModel, condition_values, hide_indicators, sequences
 from caplife.six_sim import CONDITION_COLUMNS, SIGNALS, simulate_fleet
 
 ARTIFACT = Path(__file__).resolve().parents[1] / "artifacts" / "six_rul"
@@ -43,11 +44,14 @@ def test_condition_features_are_ratios_carried_forward_and_flagged():
     values = condition_values(frame)
     assert values["voltage_ratio"].tolist() == [0.8, 0.8, 0.8, 0.8, 0.9]  # the gap carries forward
     assert values["ripple_ratio"].eq(0.5).all() and values["core_temperature"].isna().all()
-    x = sequences(frame, ("Capacitance_uF", "ESR_ohm", "Leakage_uA"))
-    known = x[-1, -1, COND_KNOWN]
-    assert known.tolist() == [0, 1, 1, 1, 1]  # no core temperature recorded
-    hidden = hide_indicators(x, np.ones((len(x), len(SIGNALS)), bool), np.zeros((len(x), K), bool))
-    assert not hidden[:, :, COND].any() and not hidden[:, :, COND_KNOWN].any()
+    x, varying, rates, gas_rates, available = sequences(frame, ("Capacitance_uF", "ESR_ohm", "Leakage_uA"),
+                                                        details=True)
+    # Temperature is known from the ambient plus ripple heating; voltage from applied over rated.
+    assert x[-1, -1, COND_KNOWN].tolist() == [1, 1] and available == 3
+    hidden = hide_indicators(x, np.ones((len(x), len(SIGNALS)), bool), np.zeros((len(x), K), bool), varying)
+    assert not hidden[:, :, COND_KNOWN].any() and not hidden[:, :, GAS].any()
+    # Without conditions, time is in real hours (log1p of hours / 1000).
+    assert np.isclose(hidden[-1, -1, 0], np.log1p(4.0))
 
 
 def test_planned_conditions_replace_only_the_newest_reading():
@@ -82,9 +86,14 @@ def test_model_predicts_shorter_life_under_harsher_planned_conditions():
     assert shorter >= 5
 
 
-def test_aging_rule_factor_follows_ten_degree_and_voltage_rules():
+def test_aging_rule_factor_follows_arrhenius_and_voltage_rules():
     recorded = pd.Series({"Ambient_C": 80.0, "Core_C": 90.0, "Voltage_V": 40.0, "Rated_V": 50.0})
-    assert np.isclose(conditions.aging_rule_factor(recorded, {"Ambient_C": 70.0}), 2.0)  # 10 °C cooler: twice
+    # 90 -> 80 °C core with Ea = 0.88 eV: exp(Ea/k_B (1/353.15 K - 1/363.15 K)) = 2.22, more than 2x below 105 °C.
+    expected = np.exp(0.88 / 8.617333262e-5 * (1 / 353.15 - 1 / 363.15))
+    assert np.isclose(conditions.aging_rule_factor(recorded, {"Ambient_C": 70.0}), expected)
+    assert 2.2 < expected < 2.3
+    assert np.isclose(conditions.aging_rule_factor(recorded, {"Ambient_C": 70.0}, {"ea_wear_ev": 0.6}),
+                      np.exp(0.6 / 8.617333262e-5 * (1 / 353.15 - 1 / 363.15)))
     assert np.isclose(conditions.aging_rule_factor(recorded, {"Voltage_V": 20.0}), 8.0)  # half the voltage: 2³
     assert conditions.aging_rule_factor(pd.Series({"Voltage_V": 40.0, "Rated_V": 50.0}), {"Voltage_V": 20.0}) is None
 
@@ -123,12 +132,15 @@ def test_alternative_history_matches_the_simulator_had_it_always_run_cooler():
                              **{column: conditions_now[column] for column in CONDITION_COLUMNS}})
     planned = {"Ambient_C": device["ambient_C"] - 15, "Voltage_V": 0.6 * device["rated_V"],
                "Ripple_A": 0.5 * device["rated_ripple_A"]}
-    estimate = conditions.alternative_history(readings, planned)
+    limits = {"ea_wear_ev": device["ea_wear_ev"], "ea_leakage_ev": device["ea_leakage_ev"]}
+    estimate = conditions.alternative_history(readings, planned, limits)
     # The truth: the same capacitor run at the planned conditions from the start.
     ratio = (planned["Voltage_V"] / device["rated_V"], planned["Ripple_A"] / device["rated_ripple_A"])
-    core, acceleration = (float(v) for v in sim.operating_stress(planned["Ambient_C"], *ratio, device["ripple_Hz"]))
+    core, acceleration = (float(v) for v in sim.operating_stress(planned["Ambient_C"], *ratio, device["ripple_Hz"],
+                                                                 device["ea_wear_ev"]))
     tau_rated = device["tau_h"] * float(sim.operating_stress(device["ambient_C"], device["voltage_ratio"],
-                                                             device["ripple_ratio"], device["ripple_Hz"])[1])
+                                                             device["ripple_ratio"], device["ripple_Hz"],
+                                                             device["ea_wear_ev"])[1])
     other = {**device, "ambient_C": planned["Ambient_C"], "voltage_ratio": ratio[0], "ripple_ratio": ratio[1],
              "core_C": core, "ambient2_C": planned["Ambient_C"], "voltage2_ratio": ratio[0], "ripple2_ratio": ratio[1],
              "core2_C": core, "tau_h": tau_rated / acceleration, "tau2_h": tau_rated / acceleration}
@@ -137,4 +149,4 @@ def test_alternative_history_matches_the_simulator_had_it_always_run_cooler():
     for signal in SIGNALS:
         assert np.allclose(estimate[signal], truth[signal], rtol=2e-3, atol=1e-6), signal
     # Without any recorded temperature there is nothing to scale from.
-    assert conditions.alternative_history(readings.drop(columns=["Core_C", "Ambient_C"]), planned) is None
+    assert conditions.alternative_history(readings.drop(columns=["Core_C", "Ambient_C"]), planned, limits) is None

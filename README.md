@@ -34,9 +34,12 @@ The network reads, with every reading, core and ambient temperature, applied
 over rated voltage, ripple over rated ripple current and operating frequency,
 each with a "recorded" flag. The latest conditions are taken to continue, so
 the page can show remaining life under planned conditions ("Try different
-operating conditions from now on"), next to the standard aging rule (2× per
-10 °C of core temperature, cube of the voltage ratio) applied to the current
-prediction. The page also judges the conditions: voltage above or near rating,
+operating conditions from now on"), next to the Arrhenius aging rule applied to
+the current prediction (wear-out activation energy Eₐ, default 0.88 eV: about
+2.1× per 10 °C near the 105 °C rating and 2.7× near 40 °C; cube of the voltage
+ratio). Users set two activation energies for each capacitor series, wear-out
+(0.6–1.1 eV) and leakage current (0.2–0.45 eV, default 0.30 eV), next to the
+end-of-life limits. The page also judges the conditions: voltage above or near rating,
 ripple above or near rating, high temperature, and conditions outside the
 training range.
 
@@ -47,50 +50,74 @@ parameter combinations, on capacitors scored both with and without conditions,
 so it widens when fewer parameters are available, and the page reports the test
 accuracy for the combination in use.
 
-The network was trained on 2,400 capacitors from a physics-inspired simulator
-(`caplife/six_sim.py`): electrolyte loss, which speeds up 2× for every 10 °C of
-core temperature and with the cube of applied over rated voltage, lowers
-capacitance and raises ESR; ripple current heats the core (less at higher
-operating frequencies); half of the capacitors change operating conditions
-part-way through life; leakage current generates hydrogen by Faraday's law, and
-retained hydrogen raises internal pressure and bulges the case. End of life is
-the first parameter to reach its limit. Users set the six limits for each
+The network was trained on 57,600 capacitors from a physics-inspired simulator
+(`caplife/six_sim.py`, ambient 40–105 °C): wear-out (electrolyte loss) follows the
+Arrhenius equation, AF = exp(Eₐ/k_B · (1/T_ref − 1/T)) with T in kelvin and
+T_ref = 105 °C, times the cube of applied over rated voltage, and lowers
+capacitance and raises ESR and leakage; ripple current heats the core (less at
+higher operating frequencies); half of the capacitors change operating conditions
+part-way through life; leakage current, which rises with temperature by its own
+Arrhenius law (reference 25 °C), generates hydrogen by Faraday's law, and retained
+hydrogen raises internal pressure and bulges the case. End of life is the first
+parameter to reach its limit; about 13% of capacitors end by gas (case expansion,
+H₂ or pressure), the rest by wear-out.
+
+Because the two mechanisms respond differently to temperature, the network has
+two parts. One reads the readings on the wear-out aging clock (operating hours
+weighted by the wear-out Arrhenius rate and voltage) and predicts the aging time
+left to the capacitance, ESR and leakage limits; the other reads the gas clock
+(hours weighted by leakage current) and predicts the time left to the gas limits.
+Each is converted to operating hours at the latest (or planned) conditions, and
+the remaining life is whichever comes first. A temperature change therefore
+changes the wear-out part by exactly the Arrhenius factor. Users set the six limits for each
 capacitor (a series' own tolerance); the defaults are capacitance loss of 20%,
 ESR at 2× initial, leakage at 5× initial, case expansion of 52 µm, 6 mL of
 generated H₂ and internal pressure at 250 kPa. Each training capacitor had
 limits drawn at random from the ranges the app allows (30% kept the defaults),
 and every limit is an input to the network, so it predicts the time to the
-limits a user sets. On 400 further simulated capacitors with the default limits:
+limits a user sets. On 2,000 further simulated capacitors with the default limits
+(lives are long at the cooler temperatures, so errors are given in hours and as a share
+of the true remaining life):
 
 | Parameters | Typical error, with conditions | Without conditions | True RUL inside 80% range | Trend line |
 |---|---|---|---|---|
-| All six | 1,340 h (15%) | 1,411 h (16%) | 83% | 3,348 h |
-| Capacitance, ESR, leakage | 2,269 h (22%) | 2,403 h (23%) | 83% | 6,677 h |
-| Capacitance, ESR | 2,442 h (23%) | 2,516 h (24%) | 83% | 7,270 h |
-| Capacitance only | 3,048 h (29%) | 3,102 h (30%) | 78% | 9,874 h |
+| All six | 3,160 h (11%) | 3,354 h (12%) | 77% | 12,626 h |
+| Capacitance, ESR, leakage | 4,118 h (14%) | 4,106 h (14%) | 79% | 15,660 h |
+| Capacitance, ESR | 4,733 h (16%) | 4,620 h (16%) | 78% | 17,037 h |
+| Capacitance only | 8,249 h (25%) | 7,464 h (23%) | 79% | 25,259 h |
 
-Conditions help most early in a history (first three predictions per capacitor:
-19% vs 23% typical error) and under steady conditions (11% vs 13%). For
-capacitors whose conditions changed later in life, readings before the change
-cannot foresee it, so accuracy is the same either way (18%). Under a planned
-change, entered on the page, the network gets the
-direction right but understates large changes (about two thirds of the effect,
-typical error 32% on simulated capacitors); the standard aging rule had 20% on
-the same capacitors, which follow that rule by construction.
+With the default limits the 80% range comes out slightly narrow (75–81% across the
+63 combinations with conditions recorded, 81–85% without), because it is calibrated
+on capacitors with a mix of user limits.
 
-On 400 more with random limits (half of them inspected again in the last 3% of
-their life), the typical error with all six is 833 h and the 80% range held the
-true value 77–84% of the time across all 63 combinations. Within 5% of a limit
+A prediction is the remaining life if the latest conditions hold. Under steady
+conditions it is typically within 8% (8.5% without conditions), and after a change in
+conditions within 8% (12% without). Conditions also help early in a history (first
+three predictions per capacitor: 18% vs 21%). A change nobody planned cannot be
+foreseen: for readings before such a change, where the simulator redraws the
+conditions at random (say from 40 °C to 100 °C ambient), the typical error is 72%,
+against 28% without conditions, where the network hedges towards an average future.
+Under a planned change, entered on the page, the network gets the size of the change
+right (on 150 simulated capacitors with random new temperature, voltage and ripple,
+a median change of 5×: slope 0.97 against the true change, typical error 9%); the
+Arrhenius rule on its own had 11%. For a temperature change alone, the wear-out
+part changes by the Arrhenius factor: for capacitors that end by wear-out, cooling
+by 10, 20 and 30 °C gave 2.12×, 4.61× and 9.9× the remaining life (true: 2.12×,
+4.62×, 10.1×), and warming by 10 °C gave 0.49× (true 0.49×).
+
+On 2,000 more with random limits (half of them inspected again in the last 3% of
+their life), the typical error with all six is 2,393 h (13%) and the 80% range held
+the true value 80–83% of the time across all 63 combinations. Within 5% of a limit
 the range is calibrated separately (Mondrian conformal prediction): it held the
-true value 82% of the time, with a typical error of 260 h, and the page says
+true value 82% of the time, with a typical error of 682 h, and the page says
 when a parameter is that close. A looser limit never shortens the predicted
 remaining life.
 
 A second network forecasts each parameter's path from the latest reading to the
 predicted end of life, at 10% steps of the remaining life, as a median that never
 improves and a calibrated 80% range. On the test capacitors its median is
-typically within 2–3% of the limit halfway there and 4–7% at end of life, and
-the range held the true path 80–82% of the time. The trend charts start at the
+typically within 0.4–2% of the limit halfway there and 1–4.5% at end of life, and
+the range held the true path 80–83% of the time. The trend charts start at the
 first reading: measured readings, then the forecast.
 
 Aging damage is treated as lasting: health and end of life use the worst level a
@@ -100,7 +127,7 @@ prediction. Status: Good above 70% health, Watch from 40%, Critical below.
 These figures hold for the simulator only: the coefficients are illustrative.
 On real capacitors from three public aging studies the built-in model was not
 reliable: in the fast overstress tests real capacitors lost capacitance faster than
-almost any simulated one; for PoFINN the forecasts came fairly close (70% inside the
+almost any simulated one; for PoFINN the forecasts came fairly close (69% inside the
 80% range), but for NASA EOS-2 the model predicted several times too long; in the
 slow NASA ES14 test it predicted too short. In EOS-2 and ES14 the true remaining
 life was rarely inside the 80% range. Monitor and Predict shows the
@@ -130,6 +157,9 @@ since the first reading, recent rates and elapsed time), with each capacitor
 counting equally; calibration and testing use one reading per capacitor, chosen
 from its ID and readings, never its outcome. Forecasts are made at each
 capacitor's latest reading, with a chart of how the forecast developed.
+Where a measured parameter reaching its limit shows what ended a life (wear-out:
+capacitance, ESR or leakage; gas: case expansion, H₂ or pressure), that part of the
+network learns the failure age and the other part only that its own end was still ahead.
 
 The page splits capacitors into training, calibration and test groups, by
 experiment when there are at least three, otherwise by capacitor ID, never by

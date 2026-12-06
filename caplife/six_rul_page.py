@@ -26,6 +26,7 @@ from caplife.six_rul import (
     full_limits, limit_used, subset_key, value_at_fraction,
 )
 from caplife import operating_conditions as conditions
+from caplife import arrhenius
 from caplife.six_sim import ATMOSPHERE_KPA, CONDITION_COLUMNS, EOL_LIMITS, LIMIT_RANGES, SIGNALS
 from caplife.versioning import code_version
 
@@ -51,6 +52,20 @@ LIMIT_INPUTS = {
     "Case_Expansion_um": ("Case expansion (µm)", 1.0),
     "H2_Generated_mL_STP": ("H₂ generated (mL)", 0.1),
     "Pressure_Abs_kPa": ("Internal pressure (kPa, absolute)", 5.0),
+}
+# The two activation energies of the Arrhenius law (eV): label, step.
+ACTIVATION_INPUTS = {
+    "ea_wear_ev": ("Wear-out activation energy (eV)", 0.02),
+    "ea_leakage_ev": ("Leakage-current activation energy (eV)", 0.01),
+}
+ACTIVATION_HELP = {
+    "ea_wear_ev": "Arrhenius activation energy of wear-out (electrolyte loss and the oxide degradation with it), "
+                  "which lowers capacitance and raises ESR and leakage. Aging runs exp(Ea/k_B (1/T_ref − 1/T)) "
+                  "times faster at core temperature T (kelvin) than at the 105 °C rating. The default 0.88 eV gives "
+                  "the datasheet rule of 2× per 10 °C at 105 °C, and more per 10 °C at lower temperatures.",
+    "ea_leakage_ev": "Arrhenius activation energy of the leakage current at the operating temperature (relative to "
+                     "25 °C). Leakage current makes hydrogen, so this sets how temperature changes the time to the "
+                     "H₂, internal pressure and case expansion limits. Default 0.30 eV.",
 }
 LIMITS_STATE = "caplife_six_limits"
 CONDITIONS_STATE = "caplife_six_conditions"
@@ -320,6 +335,11 @@ def _limit_inputs(device: str, measured: tuple[str, ...]) -> dict:
         stored.pop(device, None)
         for signal in SIGNALS:
             st.session_state[widget(signal)] = _shown_limit(signal, EOL_LIMITS[LIMIT_KEYS[signal]])
+        for name in ACTIVATION_INPUTS:
+            st.session_state[widget(name)] = arrhenius.ACTIVATION_DEFAULTS[name]
+
+    def changed_activation(name):
+        stored.setdefault(device, {})[name] = float(st.session_state[widget(name)])
 
     st.markdown(f"**End-of-life limits for {device}**",
                 help="The failure boundary of each parameter for this capacitor's series, for example from its "
@@ -337,14 +357,28 @@ def _limit_inputs(device: str, measured: tuple[str, ...]) -> dict:
             help=("Not measured for this capacitor." if signal not in measured else
                   f"Allowed: {_shown_limit(signal, low):g} to {_shown_limit(signal, high):g}, the range the model "
                   "was trained on."), **kwargs)
+    st.markdown("**Temperature dependence (Arrhenius)**",
+                help="How strongly temperature speeds up aging for this capacitor's series. The time to the "
+                     "capacitance, ESR and leakage limits changes by the wear-out Arrhenius factor, and the time to the "
+                     "H₂, pressure and expansion limits by the leakage current's; remaining life is whichever comes "
+                     "first.")
+    columns = st.columns(3)
+    for column, (name, (label, step)) in zip(columns, ACTIVATION_INPUTS.items()):
+        low, high = arrhenius.ACTIVATION_RANGES[name]
+        kwargs = {} if widget(name) in st.session_state else {"value": float(current[name])}
+        column.number_input(label, min_value=low, max_value=high, step=step, format="%.2f", key=widget(name),
+                            persist_state="session", on_change=changed_activation, args=(name,),
+                            help=f"{ACTIVATION_HELP[name]} Allowed: {low:g} to {high:g} eV, the range the model was "
+                                 "trained on.", **kwargs)
     st.button("Reset to defaults", on_click=reset, key=f"caplife_six_reset_{device}")
     return full_limits(stored.get(device))
 
 
 def _limit_boxes(limits: dict, measured: tuple[str, ...]) -> list[tuple[str, str, bool]]:
     """The six limit boxes as shown: label, value, and whether the parameter is measured."""
-    return [(LIMIT_INPUTS[signal][0], f"{_shown_limit(signal, limits[LIMIT_KEYS[signal]]):,.2f}", signal in measured)
-            for signal in SIGNALS]
+    return ([(LIMIT_INPUTS[signal][0], f"{_shown_limit(signal, limits[LIMIT_KEYS[signal]]):,.2f}", signal in measured)
+             for signal in SIGNALS]
+            + [(label, f"{full_limits(limits)[name]:.2f}", True) for name, (label, _) in ACTIVATION_INPUTS.items()])
 
 
 PROBABLE_LIFE = "Probable Remaining Life (h)"  # the median remaining life
@@ -1241,19 +1275,28 @@ def _model_card(measured: tuple[str, ...]) -> None:
     st.markdown(
         f"- **Network:** a GRU (recurrent neural network) reads up to the last {meta['window']} readings. Each "
         "indicator enters as the fraction of its limit already used, with a flag saying whether it was measured "
-        "and the limit it is measured against, plus the capacitor's age and the time between readings, and the "
-        "operating conditions recorded with each reading: core and ambient temperature, applied over rated "
-        "voltage, ripple over rated ripple current and operating frequency (the latest ones are taken to "
-        "continue). During training, indicators and conditions were hidden at random, so the same network "
-        "predicts from any combination of them. It outputs the 10th, 50th and 90th percentiles of remaining "
-        "life.\n"
+        "and the limit it is measured against. Temperature and voltage act through the **Arrhenius equation** "
+        "exp(Eₐ/k_B (1/T_ref − 1/T)) at the recorded core temperature T (kelvin), separately for the two ways "
+        "life ends. **Wear-out** (capacitance, ESR or leakage reaching its limit) runs on an aging clock: each real "
+        "hour counts as the wear-out Arrhenius factor relative to the 105 °C rating, with your wear-out activation "
+        "energy, times (V/V_rated)³. **Gas** (H₂, internal pressure or case expansion reaching its limit) runs on a "
+        "gas clock: the leakage current's Arrhenius factor relative to 25 °C, with its own activation energy, "
+        "times V/V_rated. One part of the network predicts the remaining time to the wear-out limits on the aging "
+        "clock, and it does not read the gas clock, so the conditions ahead cannot change it; another predicts the "
+        "remaining time to the gas limits on the gas clock. Each is divided by its clock's rate at the latest "
+        "conditions (taken to continue) and remaining life is whichever comes first (10th, 50th and 90th "
+        "percentiles). A temperature change therefore changes the time to the wear-out limits by exactly the "
+        "wear-out Arrhenius factor and the time to the gas limits by the leakage current's. Without a recorded "
+        "temperature, both clocks are real hours. During training, indicators and conditions were hidden at "
+        "random, so the same network predicts from any combination of them.\n"
         f"- **Training data:** {fleets['train']['capacitors']:,} simulated capacitors "
         f"({fleets['train']['predictions']:,} prediction points) from a physics-inspired simulator: "
-        "electrolyte loss, which speeds up about 2× for every 10 °C of core temperature and with the cube of "
-        "applied over rated voltage, lowers capacitance and raises ESR; ripple current heats the core (less at "
-        "higher operating frequencies, where ESR is lower), and 40% of the capacitors change operating conditions "
-        "part-way through life; leakage current generates "
-        "hydrogen by Faraday's law; retained hydrogen raises internal pressure and bulges the case. "
+        "wear-out (electrolyte loss), whose rate follows the Arrhenius equation in kelvin relative to the 105 °C "
+        "rating (activation energy drawn per capacitor, 0.6–1.1 eV) and the cube of applied over rated voltage, "
+        "lowers capacitance and raises ESR and leakage; ripple current heats the core (less at higher operating "
+        "frequencies, where ESR is lower), and half of the capacitors change operating conditions part-way "
+        "through life; the leakage current at the core temperature (Arrhenius relative to 25 °C, 0.2–0.45 eV) "
+        "generates hydrogen by Faraday's law; retained hydrogen raises internal pressure and bulges the case. "
         "Coefficients are illustrative, not fitted to a real capacitor series.\n"
         "- **End of life:** the first parameter to reach the limit you set. Defaults: capacitance loss "
         f"{EOL_LIMITS['capacitance_loss_pct']:.0f}%, ESR {EOL_LIMITS['esr_ratio']:g}× initial, leakage "
@@ -1642,12 +1685,12 @@ def render() -> None:
         if recorded_last is not None:
             delta = f"{last['RUL_median_h'] - recorded_last['RUL_median_h']:+,.0f} h vs recorded conditions"
             detail += f" With the recorded conditions: {_hours(recorded_last['RUL_median_h'])}."
-            factor = conditions.aging_rule_factor(conditions.latest(original), planned[str(device)])
+            factor = conditions.aging_rule_factor(conditions.latest(original), planned[str(device)], limits)
             if factor is not None:
-                detail += (f" The standard aging rule (2× per 10 °C of core temperature, cube of the voltage ratio) "
-                           f"would give {_hours(recorded_last['RUL_median_h'] * factor)}"
-                           + ("." if trained else "; on simulated capacitors the network catches about two thirds "
-                                                  "of such a change."))
+                detail += (f" The wear-out Arrhenius law (Eₐ {limits[arrhenius.EA_WEAR_KEY]:.2f} eV on the core "
+                           f"temperature, cube of the voltage ratio) gives {_hours(recorded_last['RUL_median_h'] * factor)}"
+                           " if wear-out (capacitance, ESR, leakage) ends the life; where gas would end it first, the "
+                           "change is smaller, since gas follows the leakage current's lower activation energy.")
         metrics = [("Remaining useful life", _hours(last["RUL_median_h"]), delta),
                    ("80% range", f"{_compact(last['RUL_low_h'])}–{_compact(last['RUL_high_h'])} h", None),
                    ("Predicted end-of-life age", _hours(last["Hours"] + last["RUL_median_h"]), None),
@@ -1680,11 +1723,12 @@ def render() -> None:
                 help="Each dot is one measured reading, joined in time order. Orange dashed line: your limit. "
                      "With changed operating conditions, the gold dashed line estimates the history had the "
                      "capacitor always run at them: each measured state moves to the hour it would have been "
-                     "reached by the standard aging rules (electrolyte aging 2× per 10 °C of core temperature and "
-                     "with the cube of the voltage ratio; gas from leakage current, 2× per 20 °C), and gas, "
-                     "pressure and expansion gains scale with how much faster gas forms per unit of aging. Real "
-                     "capacitors follow these rules only approximately." + ZOOM_HELP)
-    alternative = conditions.alternative_history(original, planned[str(device)]) if planned.get(str(device)) else None
+                     "reached by the Arrhenius law (wear-out aging with your wear-out activation energy on the core "
+                     "temperature in kelvin, and the cube of the voltage ratio; gas from the leakage current with its "
+                     "own activation energy), and gas, pressure and expansion gains scale with how much faster gas "
+                     "forms per unit of aging. Real capacitors follow these laws only approximately." + ZOOM_HELP)
+    alternative = (conditions.alternative_history(original, planned[str(device)], limits)
+                   if planned.get(str(device)) else None)
     notes = []
     if planned.get(str(device)):
         notes.append("Teal: measured. Gold dashed: estimated history had it always run at your conditions."

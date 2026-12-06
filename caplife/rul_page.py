@@ -280,9 +280,14 @@ def _limit_inputs(measured: tuple[str, ...]) -> dict:
     from caplife.six_sim import EOL_LIMITS, LIMIT_RANGES, SIGNALS
     key = lambda signal: LIMITS_KEY + signal
 
+    from caplife import arrhenius
+    from caplife.six_rul_page import ACTIVATION_HELP, ACTIVATION_INPUTS
+
     def reset():
         for signal in SIGNALS:
             st.session_state[key(signal)] = _shown_limit(signal, EOL_LIMITS[LIMIT_KEYS[signal]])
+        for name in ACTIVATION_INPUTS:
+            st.session_state[key(name)] = arrhenius.ACTIVATION_DEFAULTS[name]
 
     with st.container(border=True):
         st.markdown("**End-of-life limits used in your test**",
@@ -305,6 +310,16 @@ def _limit_inputs(measured: tuple[str, ...]) -> dict:
                 help=("Not measured in your data." if signal not in measured else
                       f"Allowed: {_shown_limit(signal, low):g} to {_shown_limit(signal, high):g}."), **kwargs)
             limits[LIMIT_KEYS[signal]] = _stored_limit(signal, shown)
+        st.markdown("**Temperature dependence of your series (Arrhenius)**",
+                    help="Activation energies of your capacitor series, from its datasheet or your own aging tests "
+                         "at two temperatures. The model counts time in equivalent aging hours at 105 °C with these.")
+        columns = st.columns(3)
+        for column, (name, (label, step)) in zip(columns, ACTIVATION_INPUTS.items()):
+            low, high = arrhenius.ACTIVATION_RANGES[name]
+            kwargs = {} if key(name) in st.session_state else {"value": arrhenius.ACTIVATION_DEFAULTS[name]}
+            limits[name] = float(column.number_input(
+                label, min_value=low, max_value=high, step=step, format="%.2f", key=key(name), persist_state="session",
+                help=f"{ACTIVATION_HELP[name]} Allowed: {low:g} to {high:g} eV.", **kwargs))
         st.button("Reset to defaults", on_click=reset, key="caplife_rul_limits_reset")
     return limits
 

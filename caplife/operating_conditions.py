@@ -9,7 +9,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from caplife.six_rul import CONDITION_LABELS, condition_values, conditions_outside_training
+from caplife import arrhenius
+from caplife.six_rul import CONDITION_LABELS, condition_values, conditions_outside_training, full_limits
 from caplife.six_sim import CONDITION_COLUMNS, RATED_TEMP_C, frequency_multiplier
 
 # Inputs for planned conditions: column, label, unit, step.
@@ -73,12 +74,13 @@ def _core_estimate(values: pd.Series | dict) -> float:
     return float(ambient + (heating if np.isfinite(heating) else 0.0))
 
 
-def aging_rule_factor(recorded: pd.Series, planned: dict) -> float | None:
-    """How much longer remaining life is under planned conditions by the standard aging rule.
+def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = None) -> float | None:
+    """How much longer remaining life is under planned conditions by the Arrhenius aging law.
 
-    Electrolyte-loss aging doubles for every 10 °C of core temperature and grows with the cube of
-    applied over rated voltage (the voltage term is used only when both are known before and after).
-    None when no temperature is known.
+    Wear-out aging runs at the Arrhenius factor exp(Ea / k_B (1/T_before - 1/T_after)) of the core
+    temperature in kelvin, with the series' wear-out activation energy (``limits``, default 0.88 eV), and
+    with the cube of applied over rated voltage (used only when both are known before and after). None
+    when no temperature is known.
     """
     after = {**recorded.to_dict(), **{key: value for key, value in planned.items() if value is not None}}
     core_after = planned_core(recorded, planned)
@@ -87,7 +89,7 @@ def aging_rule_factor(recorded: pd.Series, planned: dict) -> float | None:
     before_c, after_c = _core_estimate(recorded), _core_estimate(after)
     if not (np.isfinite(before_c) and np.isfinite(after_c)):
         return None
-    factor = 2 ** ((before_c - after_c) / 10)
+    factor = float(arrhenius.acceleration(before_c, full_limits(limits)[arrhenius.EA_WEAR_KEY], after_c))
     ratio = lambda values: values.get("Voltage_V", np.nan) / values.get("Rated_V", np.nan)
     with np.errstate(divide="ignore", invalid="ignore"):
         v_before, v_after = ratio(recorded), ratio(after)
@@ -99,24 +101,28 @@ def aging_rule_factor(recorded: pd.Series, planned: dict) -> float | None:
 GAS_SIGNALS = {"H2_Generated_mL_STP": 0.0, "Pressure_Abs_kPa": None, "Case_Expansion_um": 0.0}
 
 
-def _rates(values: pd.DataFrame, use_voltage: bool) -> tuple[np.ndarray, np.ndarray]:
-    """Electrolyte-aging and gas-generation rates (relative) for rows of conditions in user units.
+def _rates(values: pd.DataFrame, use_voltage: bool, limits: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Wear-out aging and gas-generation rates (relative) for rows of conditions in user units.
 
-    Electrolyte loss doubles per 10 °C of core temperature and grows with the cube of applied over
-    rated voltage; gas comes from leakage current, which doubles per 20 °C and grows with voltage.
+    Both follow the Arrhenius equation in kelvin, each with its own activation energy: wear-out (relative to
+    the 105 °C rating) grows with the cube of applied over rated voltage; gas comes from the leakage current
+    (relative to 25 °C), which grows with the voltage.
     """
+    limits = full_limits(limits)
     core = values.apply(_core_estimate, axis=1).to_numpy(dtype=float)
     ratio = (values["Voltage_V"] / values["Rated_V"]).to_numpy(dtype=float) if use_voltage else np.ones(len(values))
-    return 2 ** ((core - RATED_TEMP_C) / 10) * ratio ** 3, 2 ** ((core - 25) / 20) * ratio
+    return (arrhenius.wear_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY]),
+            arrhenius.leakage_factor(core, limits[arrhenius.EA_LEAKAGE_KEY]) * ratio)
 
 
-def alternative_history(readings: pd.DataFrame, planned: dict) -> pd.DataFrame | None:
+def alternative_history(readings: pd.DataFrame, planned: dict, limits: dict | None = None) -> pd.DataFrame | None:
     """The measured history as it would have been had the capacitor always run at the planned conditions.
 
     Each reading's state is moved to the hour it would have been reached: the time is scaled by the
-    electrolyte-aging rate (capacitance, ESR and leakage keep their values), and each interval's gain
+    wear-out aging rate (capacitance, ESR and leakage keep their values), and each interval's gain
     in generated H₂, pressure above atmospheric and case expansion is scaled by how much faster gas
-    forms per unit of electrolyte aging. Conditions recorded with a reading hold until the next one.
+    forms per unit of wear-out aging. Both rates follow the Arrhenius equation with the series'
+    activation energies (``limits``). Conditions recorded with a reading hold until the next one.
     None when a temperature (core or ambient) is missing before or after.
     """
     present = [column for column in CONDITION_COLUMNS if column in readings]
@@ -132,8 +138,8 @@ def alternative_history(readings: pd.DataFrame, planned: dict) -> pd.DataFrame |
     after = pd.DataFrame([after]).reindex(columns=CONDITION_COLUMNS)
     both = pd.concat([recorded, after], ignore_index=True)
     use_voltage = bool((both["Voltage_V"].notna() & both["Rated_V"].notna()).all())
-    elec, gas = _rates(recorded, use_voltage)
-    new_elec, new_gas = (float(rate[0]) for rate in _rates(after, use_voltage))
+    elec, gas = _rates(recorded, use_voltage, limits)
+    new_elec, new_gas = (float(rate[0]) for rate in _rates(after, use_voltage, limits))
     if not (np.isfinite(elec).all() and np.isfinite(gas).all() and np.isfinite(new_elec) and new_elec > 0):
         return None
     hours = readings["Hours"].to_numpy(dtype=float)
@@ -210,10 +216,12 @@ def judgements(values: pd.Series) -> list[tuple[str, str, str]]:
     if np.isfinite(hot):
         if hot > RATED_TEMP_C:
             notes.append(("error", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is above the {RATED_TEMP_C:.0f} °C rating of "
-                                   "a typical long-life series; life halves for about every 10 °C of extra heat."))
+                                   "a typical long-life series; by the Arrhenius law (0.88 eV) every 10 °C of extra heat "
+                                   f"cuts wear-out life about {arrhenius.per_10c(hot - 10):.1f}-fold."))
         elif hot > RATED_TEMP_C - 10:
             notes.append(("warning", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is within 10 °C of a {RATED_TEMP_C:.0f} °C "
-                                     "rating; every 10 °C cooler roughly doubles life."))
+                                     "rating; by the Arrhenius law (0.88 eV) running 10 °C cooler lengthens wear-out life "
+                                     f"about {arrhenius.per_10c(hot - 10):.1f}-fold."))
         else:
             notes.append(("info", f"{which} {hot:.0f} °C", f"{which} temperature is {hot:.0f} °C, at least 10 °C below a "
                                   f"{RATED_TEMP_C:.0f} °C rating."))
