@@ -158,6 +158,26 @@ def test_monitor_takes_user_limits_and_forecasts_parameter_trends():
     assert not app.exception
     assert metric(app, "Overall health") != before or before == "100%"
     assert any("Custom limits:" in c.value for c in app.caption)
+    # The example records core temperatures, so the core heating box has nothing to do until a planned ripple
+    # change has to move the recorded core temperature.
+    heating = f"caplife_six_limit_{device}_ripple_heating_k"
+    assert app.number_input(key=heating).disabled
+    assert app.number_input(key=heating).help.startswith("Not used for this capacitor")
+    ripple = app.number_input(key=f"caplife_six_condition_{device}_Ripple_A").value
+    app.number_input(key=f"caplife_six_condition_{device}_Ripple_A").set_value(ripple + 0.5).run()
+    assert not app.exception
+    assert not app.number_input(key=heating).disabled
+
+
+def test_monitor_core_heating_box_is_available_when_the_core_is_estimated():
+    from caplife.six_rul import example_fleet
+    measurements, _ = example_fleet()
+    app = open_workspace("Monitor and Predict")
+    app.get("file_uploader")[0].upload("no_core.csv", measurements.drop(columns="Core_C").to_csv(index=False).encode(),
+                                       "text/csv").run()
+    assert not app.exception, app.exception
+    device = app.selectbox(key="caplife_six_device").value
+    assert not app.number_input(key=f"caplife_six_limit_{device}_ripple_heating_k").disabled
 
 
 def test_train_the_ai_example_passes_without_forecasting():
@@ -177,6 +197,7 @@ def test_train_the_ai_example_passes_without_forecasting():
     # The limits that defined failure start at the defaults; the comparison includes the built-in model.
     assert app.number_input(key="caplife_rul_limit_Capacitance_uF").value == 20.0
     assert app.number_input(key="caplife_rul_limit_ESR_ohm").value == 100.0  # shown as % rise
+    assert app.number_input(key="caplife_rul_limit_ripple_heating_k").disabled  # the example records core temperatures
     models = next(d.value for d in app.dataframe if "Model" in d.value)["Model"].tolist()
     assert models == ["Your trained model", "Built-in model", "Average lifetime only"]
     assert any(e.label == "What your data tested" for e in app.expander)

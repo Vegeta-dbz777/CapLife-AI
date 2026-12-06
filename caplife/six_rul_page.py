@@ -339,8 +339,14 @@ def _device_limits(devices) -> dict:
     return {str(device): full_limits(stored.get(str(device))) for device in devices}
 
 
-def _limit_inputs(device: str, measured: tuple[str, ...]) -> dict:
-    """Six limit boxes for the selected capacitor; returns its limits."""
+HEATING_UNUSED = ("Not used for this capacitor: its data records the core temperature, which already includes the "
+                  "ripple heating, or it records no ripple current. It is used when the core temperature has to be "
+                  "estimated, or when you change the ripple current or frequency under operating conditions.")
+
+
+def _limit_inputs(device: str, measured: tuple[str, ...], heating_used: bool = True) -> dict:
+    """Six limit boxes for the selected capacitor; returns its limits. The core heating box is greyed out when it
+    cannot change anything for this capacitor (``heating_used`` False)."""
     stored = st.session_state.setdefault(LIMITS_STATE, {})
     current = full_limits(stored.get(device))
     widget = lambda signal: f"caplife_six_limit_{device}_{signal}"
@@ -384,18 +390,20 @@ def _limit_inputs(device: str, measured: tuple[str, ...]) -> dict:
         kwargs = {} if widget(name) in st.session_state else {"value": float(current[name])}
         allowed = (f"Allowed: {low:g} to {high:g} eV, the range the model was trained on." if name != HEATING_KEY
                    else f"Allowed: {low:g} to {high:g} K.")
+        unused = name == HEATING_KEY and not heating_used
         column.number_input(label, min_value=low, max_value=high, step=step, format=shown, key=widget(name),
-                            persist_state="session", on_change=changed_activation, args=(name,),
-                            help=f"{TEMPERATURE_HELP[name]} {allowed}", **kwargs)
+                            persist_state="session", on_change=changed_activation, args=(name,), disabled=unused,
+                            help=f"{HEATING_UNUSED + ' ' if unused else ''}{TEMPERATURE_HELP[name]} {allowed}", **kwargs)
     st.button("Reset to defaults", on_click=reset, key=f"caplife_six_reset_{device}")
     return full_limits(stored.get(device))
 
 
-def _limit_boxes(limits: dict, measured: tuple[str, ...]) -> list[tuple[str, str, bool]]:
+def _limit_boxes(limits: dict, measured: tuple[str, ...], heating_used: bool = True) -> list[tuple[str, str, bool]]:
     """The six limit boxes as shown: label, value, and whether the parameter is measured."""
+    unused = lambda name: " (not used)" if name == HEATING_KEY and not heating_used else ""
     return ([(LIMIT_INPUTS[signal][0], f"{_shown_limit(signal, limits[LIMIT_KEYS[signal]]):,.2f}", signal in measured)
              for signal in SIGNALS]
-            + [(label, f"{full_limits(limits)[name]:{shown[1:]}}", True)
+            + [(label, f"{full_limits(limits)[name]:{shown[1:]}}{unused(name)}", True)
                for name, (label, _, shown, *_) in TEMPERATURE_INPUTS.items()])
 
 
@@ -1681,7 +1689,8 @@ def render() -> None:
     if parameter_note:
         st.caption(parameter_note)
     with st.container(border=True):
-        limits = _limit_inputs(str(device), measured)
+        heating_used = conditions.ripple_heating_used(original, planned.get(str(device)))
+        limits = _limit_inputs(str(device), measured, heating_used)
     with st.container(border=True):
         condition_boxes, badges = _condition_inputs(str(device), conditions.latest(original),
                                                     conditions.latest(readings))
@@ -1833,7 +1842,7 @@ def render() -> None:
                                    "operating conditions, health, forecasts, remaining life) and a data check. They "
                                    "are built when you click.")
     view = PageView(source=label, fleet_metrics=fleet_metrics, fleet=fleet, fleet_note=fleet_note, device=str(device),
-                    parameter_note=parameter_note, limits=_limit_boxes(limits, measured), conditions=condition_boxes,
+                    parameter_note=parameter_note, limits=_limit_boxes(limits, measured, heating_used), conditions=condition_boxes,
                     badges=badges, messages=messages, metrics=metrics, metrics_note=metrics_note,
                     health_cards=health_cards, sections=sections,
                     model=f"{trained['name']} (trained on {trained.get('trained_on', 'your data')})" if trained
