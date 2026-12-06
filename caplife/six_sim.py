@@ -101,10 +101,25 @@ def frequency_multiplier(hz):
     return 1 + 0.4 * np.clip(np.log10(np.asarray(hz, dtype=float) / 120) / 2, 0, 1)
 
 
+# Core heating at the rated ripple current (120 Hz). Ripple current heats the core through the ESR (P = I² ESR,
+# ΔT = P R_th), so the rise grows with the square of the current. A datasheet's rated ripple current is the current
+# that heats the core by a stated amount, typically about 5 K for 105 °C capacitors: users set it for their series
+# (default 5 K). The simulated training capacitors heat by 12 K, and their histories record the core temperature.
+SIMULATED_RIPPLE_HEATING_K = 12.0
+DEFAULT_RIPPLE_HEATING_K = 5.0
+RIPPLE_HEATING_RANGE_K = (0.0, 20.0)
+HEATING_KEY = "ripple_heating_k"  # travels with a capacitor's end-of-life limits, like its activation energies
+
+
+def ripple_heating(ripple_ratio, hz, heating_k=SIMULATED_RIPPLE_HEATING_K):
+    """Core temperature rise (K) from ripple current: ``heating_k`` at the rated ripple current at 120 Hz, scaling with
+    the square of ripple over rated ripple current, and less at higher frequencies (where more ripple is allowed)."""
+    return heating_k * (np.asarray(ripple_ratio, dtype=float) / frequency_multiplier(hz)) ** 2
+
+
 def operating_stress(ambient_c, voltage_ratio, ripple_ratio, hz, ea_ev=arrhenius.DEFAULT_EA_WEAR_EV):
     """Core temperature and wear-out aging rate (Arrhenius, 1 at the rated temperature and voltage)."""
-    core = np.asarray(ambient_c, dtype=float) + 12 * (np.asarray(ripple_ratio, dtype=float)
-                                                     / frequency_multiplier(hz)) ** 2
+    core = np.asarray(ambient_c, dtype=float) + ripple_heating(ripple_ratio, hz)
     return core, arrhenius.wear_rate(core, voltage_ratio, ea_ev)
 
 

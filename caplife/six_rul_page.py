@@ -27,7 +27,8 @@ from caplife.six_rul import (
 )
 from caplife import operating_conditions as conditions
 from caplife import arrhenius
-from caplife.six_sim import ATMOSPHERE_KPA, CONDITION_COLUMNS, EOL_LIMITS, LIMIT_RANGES, SIGNALS
+from caplife.six_sim import (ATMOSPHERE_KPA, CONDITION_COLUMNS, DEFAULT_RIPPLE_HEATING_K, EOL_LIMITS, HEATING_KEY,
+                             LIMIT_RANGES, RIPPLE_HEATING_RANGE_K, SIGNALS)
 from caplife.versioning import code_version
 
 ARTIFACT_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "six_rul"
@@ -66,6 +67,22 @@ ACTIVATION_HELP = {
     "ea_leakage_ev": "Arrhenius activation energy of the leakage current at the operating temperature (relative to "
                      "25 °C). Leakage current makes hydrogen, so this sets how temperature changes the time to the "
                      "H₂, internal pressure and case expansion limits. Default 0.30 eV.",
+}
+# The temperature settings of a capacitor series: both activation energies and the core heating at the rated
+# ripple current. Label, step, input format, allowed range, default.
+TEMPERATURE_INPUTS = {
+    **{name: (label, step, "%.2f", arrhenius.ACTIVATION_RANGES[name], arrhenius.ACTIVATION_DEFAULTS[name])
+       for name, (label, step) in ACTIVATION_INPUTS.items()},
+    HEATING_KEY: ("Core heating at rated ripple (K)", 0.5, "%.1f", RIPPLE_HEATING_RANGE_K, DEFAULT_RIPPLE_HEATING_K),
+}
+TEMPERATURE_HELP = {
+    **ACTIVATION_HELP,
+    HEATING_KEY: "How much hotter than the ambient air the core runs at the rated ripple current (120 Hz), from the "
+                 "datasheet: the rated ripple current is the current that heats the core by this amount, typically "
+                 "about 5 K for 105 °C capacitors. Ripple heating grows with the square of the current (P = I² × ESR), "
+                 "so at half the rated current it is a quarter of this, and it is less at higher frequencies. Used to "
+                 "estimate the core temperature when the data has none, and to move a recorded core temperature when "
+                 "you change the ripple current. Default 5 K.",
 }
 LIMITS_STATE = "caplife_six_limits"
 CONDITIONS_STATE = "caplife_six_conditions"
@@ -282,7 +299,7 @@ def _assess_cached(measurements: pd.DataFrame, limits_json: str, planned_json: s
     for device, readings in measurements.groupby("Cap_ID", sort=True):
         readings = readings.sort_values("Hours").reset_index(drop=True)
         if planned.get(str(device)):
-            readings = conditions.with_planned(readings, planned[str(device)])
+            readings = conditions.with_planned(readings, planned[str(device)], limits.get(str(device)))
         results[device] = (readings, model.assess(readings, _measured(readings), limits.get(str(device))))
     return results
 
@@ -301,7 +318,7 @@ def _changed_history_cached(readings: pd.DataFrame, planned_json: str, limits_js
     model, planned, limits = _model_for(model_key), json.loads(planned_json), json.loads(limits_json)
     measured, rows = _measured(readings), []
     for end in range(MIN_READINGS - 1, len(readings)):
-        part = conditions.with_planned(readings.iloc[:end + 1].reset_index(drop=True), planned)
+        part = conditions.with_planned(readings.iloc[:end + 1].reset_index(drop=True), planned, limits)
         rows.append(model.assess(part, measured, limits).iloc[-1][["Hours", "RUL_median_h", "RUL_low_h", "RUL_high_h"]])
     return pd.DataFrame(rows).reset_index(drop=True)
 
@@ -335,8 +352,8 @@ def _limit_inputs(device: str, measured: tuple[str, ...]) -> dict:
         stored.pop(device, None)
         for signal in SIGNALS:
             st.session_state[widget(signal)] = _shown_limit(signal, EOL_LIMITS[LIMIT_KEYS[signal]])
-        for name in ACTIVATION_INPUTS:
-            st.session_state[widget(name)] = arrhenius.ACTIVATION_DEFAULTS[name]
+        for name, (*_, default) in TEMPERATURE_INPUTS.items():
+            st.session_state[widget(name)] = default
 
     def changed_activation(name):
         stored.setdefault(device, {})[name] = float(st.session_state[widget(name)])
@@ -358,18 +375,18 @@ def _limit_inputs(device: str, measured: tuple[str, ...]) -> dict:
                   f"Allowed: {_shown_limit(signal, low):g} to {_shown_limit(signal, high):g}, the range the model "
                   "was trained on."), **kwargs)
     st.markdown("**Temperature dependence (Arrhenius)**",
-                help="How strongly temperature speeds up aging for this capacitor's series. The time to the "
-                     "capacitance, ESR and leakage limits changes by the wear-out Arrhenius factor, and the time to the "
-                     "H₂, pressure and expansion limits by the leakage current's; remaining life is whichever comes "
-                     "first.")
+                help="How strongly temperature speeds up aging for this capacitor's series, and how much its ripple "
+                     "current heats it. The time to the capacitance, ESR and leakage limits changes by the wear-out "
+                     "Arrhenius factor, and the time to the H₂, pressure and expansion limits by the leakage current's; "
+                     "remaining life is whichever comes first. Both use the core temperature in kelvin.")
     columns = st.columns(3)
-    for column, (name, (label, step)) in zip(columns, ACTIVATION_INPUTS.items()):
-        low, high = arrhenius.ACTIVATION_RANGES[name]
+    for column, (name, (label, step, shown, (low, high), _)) in zip(columns, TEMPERATURE_INPUTS.items()):
         kwargs = {} if widget(name) in st.session_state else {"value": float(current[name])}
-        column.number_input(label, min_value=low, max_value=high, step=step, format="%.2f", key=widget(name),
+        allowed = (f"Allowed: {low:g} to {high:g} eV, the range the model was trained on." if name != HEATING_KEY
+                   else f"Allowed: {low:g} to {high:g} K.")
+        column.number_input(label, min_value=low, max_value=high, step=step, format=shown, key=widget(name),
                             persist_state="session", on_change=changed_activation, args=(name,),
-                            help=f"{ACTIVATION_HELP[name]} Allowed: {low:g} to {high:g} eV, the range the model was "
-                                 "trained on.", **kwargs)
+                            help=f"{TEMPERATURE_HELP[name]} {allowed}", **kwargs)
     st.button("Reset to defaults", on_click=reset, key=f"caplife_six_reset_{device}")
     return full_limits(stored.get(device))
 
@@ -378,7 +395,8 @@ def _limit_boxes(limits: dict, measured: tuple[str, ...]) -> list[tuple[str, str
     """The six limit boxes as shown: label, value, and whether the parameter is measured."""
     return ([(LIMIT_INPUTS[signal][0], f"{_shown_limit(signal, limits[LIMIT_KEYS[signal]]):,.2f}", signal in measured)
              for signal in SIGNALS]
-            + [(label, f"{full_limits(limits)[name]:.2f}", True) for name, (label, _) in ACTIVATION_INPUTS.items()])
+            + [(label, f"{full_limits(limits)[name]:{shown[1:]}}", True)
+               for name, (label, _, shown, *_) in TEMPERATURE_INPUTS.items()])
 
 
 PROBABLE_LIFE = "Probable Remaining Life (h)"  # the median remaining life
@@ -1480,8 +1498,8 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series
                      "with every reading and assumes the latest ones continue. Change a value to see how remaining "
                      "life, end of life and the parameter forecasts change if the capacitor runs at those conditions "
                      "from its latest reading on; the measured history stays as it is. The core temperature moves "
-                     "with the ambient temperature and ripple heating (about 12 K at the rated ripple current, less "
-                     "at higher frequencies).")
+                     "with the ambient temperature and ripple heating (the series' core heating at the rated ripple "
+                     "current, set with the limits, default 5 K; less at higher frequencies).")
     own = stored.get(device, {})
     for index, (column, label, unit, step) in enumerate(conditions.PLANNED_INPUTS):
         if index % 3 == 0:  # one row of three at a time, so a phone stacks them in reading order

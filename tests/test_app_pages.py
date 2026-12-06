@@ -149,8 +149,9 @@ def test_monitor_takes_user_limits_and_forecasts_parameter_trends():
     upload_example(app)
     device = app.selectbox(key="caplife_six_device").value
     boxes = [box for box in app.number_input if box.key.startswith(f"caplife_six_limit_{device}_")]
-    assert len(boxes) == 8  # six limits and the two activation energies
+    assert len(boxes) == 9  # six limits, the two activation energies and the core heating at rated ripple
     assert {box.key.rsplit('_', 2)[-2] + '_' + box.key.rsplit('_', 2)[-1] for box in boxes} >= {'wear_ev', 'leakage_ev'}
+    assert app.number_input(key=f"caplife_six_limit_{device}_ripple_heating_k").value == 5.0
     assert any("Predicted parameter trends to end of life" in m.value for m in app.markdown)
     before = metric(app, "Overall health")
     app.number_input(key=f"caplife_six_limit_{device}_Capacitance_uF").set_value(40.0).run()
