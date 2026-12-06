@@ -197,6 +197,19 @@ def _fleet_cell(column: str, value) -> str:
     return str(value)
 
 
+def _column_widths(texts: list[list[str]], weights: list[float], width: float, font: str, size: float,
+                   padding: float = 12) -> list[float]:
+    """Table column widths that fill ``width``: each column at least as wide as its longest word (so no word is
+    split across lines), the rest shared out by ``weights``. If even the words do not fit, they are scaled down."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    words = [max((stringWidth(word, font, size) for row in texts for word in str(row[i]).split()), default=0) + padding
+             for i in range(len(weights))]
+    spare = width - sum(words)
+    if spare <= 0:
+        return [w * width / sum(words) for w in words]
+    return [w + spare * weight / sum(weights) for w, weight in zip(words, weights)]
+
+
 def pdf_bytes(report: MonitorReport) -> bytes:
     from reportlab.graphics.shapes import Circle, Drawing, PolyLine, Polygon, Rect
     from reportlab.lib import colors
@@ -370,7 +383,9 @@ def pdf_bytes(report: MonitorReport) -> bytes:
     for record in fleet.itertuples(index=False):
         rows.append([Paragraph(_markup(_fleet_cell(c, v)), cell) for c, v in zip(columns, record)])
     weights = [1.5 if "range" in c.lower() or "indicator" in c.lower() else 1.0 for c in columns]
-    table = Table(rows, colWidths=[width * w / sum(weights) for w in weights], repeatRows=1, hAlign="LEFT")
+    texts = [columns] + [[_fleet_cell(c, v) for c, v in zip(columns, record)] for record in fleet.itertuples(index=False)]
+    table = Table(rows, colWidths=_column_widths(texts, weights, width, cell.fontName, cell.fontSize),
+                  repeatRows=1, hAlign="LEFT")
     table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F0F2F6")),
                                ("LINEBELOW", (0, 0), (-1, -1), 0.4, line), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                                ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
@@ -429,11 +444,17 @@ def pdf_bytes(report: MonitorReport) -> bytes:
                                      ("VALIGN", (0, 0), (-1, -1), "TOP"), ("BOTTOMPADDING", (0, 0), (-1, -1), 8)]))
             story.append(KeepTogether((heading + [Spacer(1, 4)] if index == 0 else []) + [row]))
     def footer(canvas, document):
+        from reportlab.lib.utils import simpleSplit
         canvas.saveState()
         canvas.setFont("DejaVu", 6.8)
         canvas.setFillColor(muted)
-        canvas.drawString(margin, 14, view.disclaimer)
-        canvas.drawRightString(page_w - margin, 14, f"{view.device} · page {document.page}")
+        page_label = f"{view.device} · page {document.page}"
+        canvas.drawRightString(page_w - margin, 14, page_label)
+        # The disclaimer wraps to the space left of the page label, so the two never overlap.
+        room = width - canvas.stringWidth(page_label, "DejaVu", 6.8) - 16
+        lines = simpleSplit(view.disclaimer, "DejaVu", 6.8, room)
+        for number, text in enumerate(lines):
+            canvas.drawString(margin, 14 + 8.5 * (len(lines) - 1 - number), text)
         canvas.restoreState()
 
     doc.build(story, onFirstPage=footer, onLaterPages=footer)

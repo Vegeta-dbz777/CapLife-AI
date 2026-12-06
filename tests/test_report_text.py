@@ -29,3 +29,23 @@ def test_train_workbook_shows_whole_hours_and_plain_text():
     age = book["Test results"]["B2"]
     assert age.value == 1384.28 and age.number_format == "#,##0"  # full value, shown as whole hours
     assert book["Model comparison"]["B2"].number_format == "0%"
+
+
+def test_pdf_columns_are_wide_enough_for_their_longest_word():
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    from caplife.monitor_report import _column_widths
+    headers = ["Capacitor", "Parameters", "Remaining Life, 80% Range (h)", "Temperature (°C)", "Ripple / Rated"]
+    widths = _column_widths([headers, ["C01", "6 of 6", "1,537 – 2,210", "111", "96%"]], [1, 1, 1.5, 1, 1],
+                            500, "Helvetica", 7.2)
+    assert abs(sum(widths) - 500) < 1e-6
+    for header, w in zip(headers, widths):
+        assert w >= max(stringWidth(word, "Helvetica", 7.2) for word in header.split())
+
+
+def test_failure_on_the_shown_edge_of_the_range_is_inside():
+    from caplife.six_rul_page import _failure_check
+    last = pd.Series({"End_of_life_reached": False, "Hours": 1000.0, "RUL_low_h": 99.6, "RUL_high_h": 300.4})
+    assert _failure_check(1099.8, last) == "Inside"      # shown as 1,100 – 1,300; failed at 1,100
+    assert _failure_check(1300.3, last) == "Inside"
+    assert _failure_check(1098.0, last) == "Outside: 2 h before"
+    assert _failure_check(1302.0, last) == "Outside: 2 h after"
