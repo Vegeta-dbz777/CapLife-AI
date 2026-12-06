@@ -35,7 +35,7 @@ from caplife.six_rul import (
     current_limit_used, full_limits, hide_indicators, limit_used, remaining_dose, sequences, variant_of,
 )
 from caplife import arrhenius
-from caplife.six_sim import LIMIT_RANGES
+from caplife.six_sim import HEATING_KEY, LIMIT_RANGES
 from caplife.survival import DurationModel, fit_duration
 
 LIMIT_MODE, SUDDEN_MODE, RUNNING_MODE = "limit", "sudden", "running"
@@ -178,8 +178,8 @@ def add_capacitor(examples: Examples, readings: pd.DataFrame, label, mode: str, 
                   limits: dict, rng: np.random.Generator) -> None:
     """Every reading from the third onward, for the lab's limits and some random ones."""
     mask = np.array([signal in signals for signal in SIGNALS])
-    # The lab's activation energies stay with every limit set: they describe the capacitor series.
-    activation = {key: full_limits(limits)[key] for key in arrhenius.ACTIVATION_DEFAULTS}
+    # The lab's activation energies and ripple heating stay with every limit set: they describe the capacitor series.
+    activation = {key: full_limits(limits)[key] for key in (*arrhenius.ACTIVATION_DEFAULTS, HEATING_KEY)}
     limit_sets = [limits] + [{**random_limits(rng), **activation} for _ in range(ALTERNATE_LIMITS)]
     hours = readings["Hours"].to_numpy(dtype=float)
     for chosen in limit_sets:

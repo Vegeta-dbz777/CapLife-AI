@@ -56,7 +56,8 @@ import torch
 from torch import nn
 
 from caplife import arrhenius
-from caplife.six_sim import ATMOSPHERE_KPA, EOL_LIMITS, LIMIT_RANGES, SIGNALS, frequency_multiplier, simulate_fleet
+from caplife.six_sim import (ATMOSPHERE_KPA, DEFAULT_RIPPLE_HEATING_K, EOL_LIMITS, HEATING_KEY, LIMIT_RANGES, SIGNALS,
+                             SIMULATED_RIPPLE_HEATING_K, ripple_heating, simulate_fleet)
 
 WINDOW = 8
 MIN_READINGS = 3
@@ -146,8 +147,8 @@ def measured_signals(readings: pd.DataFrame) -> tuple[str, ...]:
 
 
 def full_limits(limits: dict | None = None) -> dict:
-    """The default limits and activation energies with any user values laid over them."""
-    return {**EOL_LIMITS, **arrhenius.ACTIVATION_DEFAULTS, **(limits or {})}
+    """The default limits, activation energies and ripple heating with any user values laid over them."""
+    return {**EOL_LIMITS, **arrhenius.ACTIVATION_DEFAULTS, HEATING_KEY: DEFAULT_RIPPLE_HEATING_K, **(limits or {})}
 
 
 def _allowance(limits: dict) -> dict:
@@ -252,16 +253,14 @@ def condition_values(readings: pd.DataFrame) -> pd.DataFrame:
     return values.ffill().bfill()
 
 
-RIPPLE_HEATING_K = 12.0  # core heating at the rated ripple current (the simulator's rule)
-
-
-def core_temperature(values: pd.DataFrame) -> np.ndarray:
-    """Core temperature at every reading: recorded, else ambient plus ripple heating, else ambient (NaN if none)."""
+def core_temperature(values: pd.DataFrame, heating_k: float = DEFAULT_RIPPLE_HEATING_K) -> np.ndarray:
+    """Core temperature at every reading: recorded, else ambient plus ripple heating (``heating_k`` at the rated
+    ripple current), else ambient (NaN if none)."""
     core = values["core_temperature"].to_numpy(dtype=float)
     ripple = values["ripple_ratio"].to_numpy(dtype=float)
     hz = values["frequency"].to_numpy(dtype=float)
     with np.errstate(invalid="ignore"):
-        heating = RIPPLE_HEATING_K * (ripple / np.where(np.isfinite(hz), frequency_multiplier(np.nan_to_num(hz, nan=120.0)), 1.0)) ** 2
+        heating = ripple_heating(ripple, np.nan_to_num(hz, nan=120.0), heating_k)
     estimate = values["ambient_temperature"].to_numpy(dtype=float) + np.where(np.isfinite(heating), heating, 0.0)
     return np.where(np.isfinite(core), core, estimate)
 
@@ -277,7 +276,7 @@ def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.
     """
     limits = full_limits(limits)
     values = condition_values(readings)
-    core = core_temperature(values)
+    core = core_temperature(values, limits[HEATING_KEY])
     ratio = values["voltage_ratio"].to_numpy(dtype=float)
     t_known, v_known = np.isfinite(core), np.isfinite(ratio)
     heat = np.where(t_known, arrhenius.acceleration(np.nan_to_num(core, nan=arrhenius.WEAR_REFERENCE_C),
@@ -517,9 +516,10 @@ def _future_fractions(frame: pd.DataFrame, when: np.ndarray, hours: np.ndarray, 
 
 
 def capacitor_limits(meta: dict) -> dict:
-    """A simulated capacitor's end-of-life limits and its activation energies, as a user would enter them."""
+    """A simulated capacitor's end-of-life limits, activation energies and ripple heating, as a user would enter them."""
     limits = {key[len("limit_"):]: value for key, value in meta.items() if key.startswith("limit_")}
-    return {**limits, arrhenius.EA_WEAR_KEY: meta["ea_wear_ev"], arrhenius.EA_LEAKAGE_KEY: meta["ea_leakage_ev"]}
+    return {**limits, arrhenius.EA_WEAR_KEY: meta["ea_wear_ev"], arrhenius.EA_LEAKAGE_KEY: meta["ea_leakage_ev"],
+            HEATING_KEY: SIMULATED_RIPPLE_HEATING_K}
 
 
 def mechanism_ends(hours: np.ndarray, truth: dict, limits: dict) -> tuple[tuple[float, bool], tuple[float, bool]]:

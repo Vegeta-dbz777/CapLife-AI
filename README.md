@@ -39,7 +39,13 @@ the current prediction (wear-out activation energy Eₐ, default 0.88 eV: about
 2.1× per 10 °C near the 105 °C rating and 2.7× near 40 °C; cube of the voltage
 ratio). Users set two activation energies for each capacitor series, wear-out
 (0.6–1.1 eV) and leakage current (0.2–0.45 eV, default 0.30 eV), next to the
-end-of-life limits. The page also judges the conditions: voltage above or near rating,
+end-of-life limits. They also set the series' core heating at the rated ripple
+current (default 5 K, a typical datasheet figure for 105 °C capacitors): ripple
+heating grows with the square of ripple over rated ripple current (less at
+higher frequencies), and it is used to estimate the core temperature when the
+data has none and to move a recorded one when the ripple current is changed.
+The simulated training capacitors heat by 12 K and record their core
+temperature. The page also judges the conditions: voltage above or near rating,
 ripple above or near rating, high temperature, and conditions outside the
 training range.
 

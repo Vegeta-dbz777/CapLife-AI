@@ -60,7 +60,9 @@ def test_planned_conditions_replace_only_the_newest_reading():
     assert planned["Ambient_C"].tolist()[:-1] == frame["Ambient_C"].tolist()[:-1]
     assert planned["Ambient_C"].iloc[-1] == 90.0 and planned["Core_C"].iloc[-1] == 100.0  # core follows ambient
     halved = conditions.with_planned(frame, {"Ripple_A": 0.5})
-    assert halved["Core_C"].iloc[-1] == 80.0 - 12 * (1 - 0.25)  # less ripple heating
+    assert np.isclose(halved["Core_C"].iloc[-1], 80.0 - 5 * (1 - 0.25))  # less ripple heating (default 5 K)
+    halved = conditions.with_planned(frame, {"Ripple_A": 0.5}, {"ripple_heating_k": 12.0})
+    assert np.isclose(halved["Core_C"].iloc[-1], 80.0 - 12 * (1 - 0.25))
 
 
 def test_stress_notes_judge_voltage_ripple_and_temperature():
@@ -132,7 +134,8 @@ def test_alternative_history_matches_the_simulator_had_it_always_run_cooler():
                              **{column: conditions_now[column] for column in CONDITION_COLUMNS}})
     planned = {"Ambient_C": device["ambient_C"] - 15, "Voltage_V": 0.6 * device["rated_V"],
                "Ripple_A": 0.5 * device["rated_ripple_A"]}
-    limits = {"ea_wear_ev": device["ea_wear_ev"], "ea_leakage_ev": device["ea_leakage_ev"]}
+    limits = {"ea_wear_ev": device["ea_wear_ev"], "ea_leakage_ev": device["ea_leakage_ev"],
+              sim.HEATING_KEY: sim.SIMULATED_RIPPLE_HEATING_K}  # the simulated capacitor's own ripple heating
     estimate = conditions.alternative_history(readings, planned, limits)
     # The truth: the same capacitor run at the planned conditions from the start.
     ratio = (planned["Voltage_V"] / device["rated_V"], planned["Ripple_A"] / device["rated_ripple_A"])
@@ -150,3 +153,39 @@ def test_alternative_history_matches_the_simulator_had_it_always_run_cooler():
         assert np.allclose(estimate[signal], truth[signal], rtol=2e-3, atol=1e-6), signal
     # Without any recorded temperature there is nothing to scale from.
     assert conditions.alternative_history(readings.drop(columns=["Core_C", "Ambient_C"]), planned, limits) is None
+
+
+def test_core_heating_at_rated_ripple_is_a_series_setting_with_a_5_k_default():
+    from caplife.six_rul import aging_rates, capacitor_limits, core_temperature, full_limits
+    from caplife.six_sim import HEATING_KEY, SIMULATED_RIPPLE_HEATING_K
+    assert full_limits()[HEATING_KEY] == 5.0
+    # Without a recorded core: ambient plus heating x (ripple / rated)^2; half the rated ripple at 120 Hz is a quarter.
+    readings = pd.DataFrame({"Hours": [0.0, 100.0], "Ambient_C": [80.0, 80.0], "Voltage_V": [40.0, 40.0],
+                             "Rated_V": [50.0, 50.0], "Ripple_A": [1.0, 1.0], "Rated_Ripple_A": [2.0, 2.0],
+                             "Ripple_Hz": [120.0, 120.0]})
+    values = condition_values(readings)
+    assert np.allclose(core_temperature(values), 80 + 5 * 0.25)
+    assert np.allclose(core_temperature(values, 12.0), 80 + 12 * 0.25)
+    cooler, hotter = aging_rates(readings)[0][:, 3], aging_rates(readings, {HEATING_KEY: 12.0})[0][:, 3]
+    assert np.allclose(hotter / cooler, arrhenius.acceleration(83.0, 0.88, 81.25))
+    # A recorded core temperature is used as it is, whatever the setting.
+    recorded = readings.assign(Core_C=90.0)
+    assert np.allclose(aging_rates(recorded)[0], aging_rates(recorded, {HEATING_KEY: 12.0})[0])
+    # Simulated training capacitors carry their own 12 K, so the model's training data are unchanged.
+    meta = {"limit_capacitance_loss_pct": 20.0, "ea_wear_ev": 0.9, "ea_leakage_ev": 0.3}
+    assert capacitor_limits(meta)[HEATING_KEY] == SIMULATED_RIPPLE_HEATING_K
+
+
+def test_planned_ripple_change_moves_the_core_by_the_series_heating():
+    from caplife.six_sim import HEATING_KEY
+    recorded = pd.Series({"Ambient_C": 95.0, "Core_C": 100.0, "Ripple_A": 1.0, "Rated_Ripple_A": 2.0,
+                          "Ripple_Hz": 120.0, "Voltage_V": 40.0, "Rated_V": 50.0})
+    # Ripple 1 A -> 2 A of a rated 2 A: heating goes from a quarter to all of the setting.
+    assert np.isclose(conditions.planned_core(recorded, {"Ripple_A": 2.0}), 100 + 5 * 0.75)
+    assert np.isclose(conditions.planned_core(recorded, {"Ripple_A": 2.0}, {HEATING_KEY: 12.0}), 100 + 12 * 0.75)
+    changed = conditions.with_planned(pd.DataFrame([recorded.to_dict()]).assign(Hours=0.0), {"Ripple_A": 2.0},
+                                      {HEATING_KEY: 8.0})
+    assert np.isclose(changed["Core_C"].iloc[-1], 100 + 8 * 0.75)
+    # The Arrhenius rule uses the same core: 100 -> 103.75 °C at 0.88 eV.
+    assert np.isclose(conditions.aging_rule_factor(recorded, {"Ripple_A": 2.0}),
+                      float(arrhenius.acceleration(100.0, 0.88, 103.75)))

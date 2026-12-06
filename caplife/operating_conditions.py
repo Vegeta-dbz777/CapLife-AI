@@ -11,7 +11,7 @@ import pandas as pd
 
 from caplife import arrhenius
 from caplife.six_rul import CONDITION_LABELS, condition_values, conditions_outside_training, full_limits
-from caplife.six_sim import CONDITION_COLUMNS, RATED_TEMP_C, frequency_multiplier
+from caplife.six_sim import CONDITION_COLUMNS, HEATING_KEY, RATED_TEMP_C, frequency_multiplier, ripple_heating
 
 # Inputs for planned conditions: column, label, unit, step.
 PLANNED_INPUTS = (
@@ -22,7 +22,6 @@ PLANNED_INPUTS = (
     ("Rated_Ripple_A", "Rated ripple current", "A", 0.05),
     ("Ripple_Hz", "Operating frequency", "Hz", 100.0),
 )
-HEATING_AT_RATED_RIPPLE_K = 12.0  # the simulator's rule; used only to update a recorded core temperature
 
 
 def recorded_columns(readings: pd.DataFrame) -> list[str]:
@@ -37,18 +36,24 @@ def latest(readings: pd.DataFrame) -> pd.Series:
                       for column in CONDITION_COLUMNS})
 
 
-def _heating(ripple_a: float, rated_a: float, hz: float) -> float:
+def _heating(ripple_a: float, rated_a: float, hz: float, heating_k: float) -> float:
     if not all(np.isfinite(value) for value in (ripple_a, rated_a, hz)) or rated_a <= 0:
         return np.nan
-    return float(HEATING_AT_RATED_RIPPLE_K * (ripple_a / rated_a / frequency_multiplier(hz)) ** 2)
+    return float(ripple_heating(ripple_a / rated_a, hz, heating_k))
 
 
-def planned_core(recorded: pd.Series, planned: dict) -> float:
+def _heating_k(limits: dict | None) -> float:
+    return float(full_limits(limits)[HEATING_KEY])
+
+
+def planned_core(recorded: pd.Series, planned: dict, limits: dict | None = None) -> float:
     """Core temperature under planned conditions, from the recorded one (NaN if none was recorded).
 
     The recorded core temperature moves with the ambient temperature and with the change in ripple
-    heating (about 12 K at the rated ripple current, less at higher frequencies).
+    heating (the series' heating at the rated ripple current in ``limits``, default 5 K; less at higher
+    frequencies).
     """
+    heating_k = _heating_k(limits)
     core = recorded.get("Core_C", np.nan)
     if not np.isfinite(core):
         return np.nan
@@ -56,21 +61,21 @@ def planned_core(recorded: pd.Series, planned: dict) -> float:
     ambient_change = value("Ambient_C") - recorded.get("Ambient_C", np.nan)
     core = core + (ambient_change if np.isfinite(ambient_change) else 0.0)
     before = _heating(recorded.get("Ripple_A", np.nan), recorded.get("Rated_Ripple_A", np.nan),
-                      recorded.get("Ripple_Hz", np.nan))
-    after = _heating(value("Ripple_A"), value("Rated_Ripple_A"), value("Ripple_Hz"))
+                      recorded.get("Ripple_Hz", np.nan), heating_k)
+    after = _heating(value("Ripple_A"), value("Rated_Ripple_A"), value("Ripple_Hz"), heating_k)
     if np.isfinite(before) and np.isfinite(after):
         core += after - before
     return float(core)
 
 
-def _core_estimate(values: pd.Series | dict) -> float:
+def _core_estimate(values: pd.Series | dict, heating_k: float) -> float:
     """Recorded core temperature, else ambient plus ripple heating (or ambient alone)."""
     core = values.get("Core_C", np.nan)
     if np.isfinite(core):
         return float(core)
     ambient = values.get("Ambient_C", np.nan)
     heating = _heating(values.get("Ripple_A", np.nan), values.get("Rated_Ripple_A", np.nan),
-                       values.get("Ripple_Hz", np.nan))
+                       values.get("Ripple_Hz", np.nan), heating_k)
     return float(ambient + (heating if np.isfinite(heating) else 0.0))
 
 
@@ -83,10 +88,11 @@ def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = 
     when no temperature is known.
     """
     after = {**recorded.to_dict(), **{key: value for key, value in planned.items() if value is not None}}
-    core_after = planned_core(recorded, planned)
+    core_after = planned_core(recorded, planned, limits)
     if np.isfinite(core_after):
         after["Core_C"] = core_after
-    before_c, after_c = _core_estimate(recorded), _core_estimate(after)
+    heating_k = _heating_k(limits)
+    before_c, after_c = _core_estimate(recorded, heating_k), _core_estimate(after, heating_k)
     if not (np.isfinite(before_c) and np.isfinite(after_c)):
         return None
     factor = float(arrhenius.acceleration(before_c, full_limits(limits)[arrhenius.EA_WEAR_KEY], after_c))
@@ -109,7 +115,7 @@ def _rates(values: pd.DataFrame, use_voltage: bool, limits: dict | None = None) 
     (relative to 25 °C), which grows with the voltage.
     """
     limits = full_limits(limits)
-    core = values.apply(_core_estimate, axis=1).to_numpy(dtype=float)
+    core = values.apply(_core_estimate, axis=1, heating_k=limits[HEATING_KEY]).to_numpy(dtype=float)
     ratio = (values["Voltage_V"] / values["Rated_V"]).to_numpy(dtype=float) if use_voltage else np.ones(len(values))
     return (arrhenius.wear_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY]),
             arrhenius.leakage_factor(core, limits[arrhenius.EA_LEAKAGE_KEY]) * ratio)
@@ -132,7 +138,7 @@ def alternative_history(readings: pd.DataFrame, planned: dict, limits: dict | No
     recorded = readings[present].reindex(columns=CONDITION_COLUMNS).ffill().bfill()
     latest_values = recorded.iloc[-1]
     after = {**latest_values.to_dict(), **{k: v for k, v in planned.items() if v is not None}}
-    core_after = planned_core(latest_values, planned)
+    core_after = planned_core(latest_values, planned, limits)
     if np.isfinite(core_after):
         after["Core_C"] = core_after
     after = pd.DataFrame([after]).reindex(columns=CONDITION_COLUMNS)
@@ -162,12 +168,13 @@ def alternative_history(readings: pd.DataFrame, planned: dict, limits: dict | No
     return out
 
 
-def with_planned(readings: pd.DataFrame, planned: dict) -> pd.DataFrame:
-    """The readings with the newest reading's conditions replaced by the planned ones."""
+def with_planned(readings: pd.DataFrame, planned: dict, limits: dict | None = None) -> pd.DataFrame:
+    """The readings with the newest reading's conditions replaced by the planned ones (``limits`` give the series'
+    ripple heating, used to move a recorded core temperature when the ripple current changes)."""
     changed = readings.copy()
     recorded = latest(readings)
     values = {column: value for column, value in planned.items() if value is not None and np.isfinite(value)}
-    core = planned_core(recorded, values)
+    core = planned_core(recorded, values, limits)
     if np.isfinite(core):
         values["Core_C"] = core
     for column, value in values.items():
