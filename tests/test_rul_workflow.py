@@ -183,7 +183,9 @@ def test_a_saved_model_loads_back_identical_and_refuses_other_versions(passing, 
     pd.testing.assert_frame_equal(passing["model"].assess(history, passing["parameters"]),
                                   loaded.assess(history, passing["parameters"]))
     assert fine_tune.describe(files) == {"trained_on": "Simulated example", "usable": True}
-    older = {**files, "model.json": files["model.json"].replace(b'"format": 1', b'"format": 0')}
+    current = f'"format": {fine_tune.MODEL_FORMAT}'.encode()
+    assert current in files["model.json"]
+    older = {**files, "model.json": files["model.json"].replace(current, b'"format": 0')}
     assert not fine_tune.describe(older)["usable"]
     with pytest.raises(fine_tune.ModelFormatError, match="Train it again"):
         fine_tune.load(older)

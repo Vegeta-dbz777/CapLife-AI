@@ -41,8 +41,8 @@ def upload_example(app):
 
 
 
-def open_workspace(label: str) -> AppTest:
-    app = AppTest.from_file(APP, default_timeout=120)
+def open_workspace(label: str, timeout: float = 120) -> AppTest:
+    app = AppTest.from_file(APP, default_timeout=timeout)
     app.run()
     assert app.sidebar.radio(key=MAIN_KEY).options == list(WORKSPACES)
     assert len(app.sidebar.radio) == 1  # no Research list any more
@@ -149,7 +149,8 @@ def test_monitor_takes_user_limits_and_forecasts_parameter_trends():
     upload_example(app)
     device = app.selectbox(key="caplife_six_device").value
     boxes = [box for box in app.number_input if box.key.startswith(f"caplife_six_limit_{device}_")]
-    assert len(boxes) == 6
+    assert len(boxes) == 8  # six limits and the two activation energies
+    assert {box.key.rsplit('_', 2)[-2] + '_' + box.key.rsplit('_', 2)[-1] for box in boxes} >= {'wear_ev', 'leakage_ev'}
     assert any("Predicted parameter trends to end of life" in m.value for m in app.markdown)
     before = metric(app, "Overall health")
     app.number_input(key=f"caplife_six_limit_{device}_Capacitance_uF").set_value(40.0).run()
@@ -360,7 +361,8 @@ def test_suggested_model_names_drop_the_measurements_part_of_the_file_name():
 
 
 def test_train_the_ai_tests_every_experiment_in_turn_by_default():
-    app = open_workspace("Train The AI")
+    # Four fine-tuning runs (three test turns and the final model) of the two-part network: about 85 s alone.
+    app = open_workspace("Train The AI", timeout=300)
     upload_rul_example(app)
     assert app.radio(key="caplife_rul_split_v2").value == "Every experiment in turn"
     assert not [s for s in app.selectbox if s.key == "caplife_rul_test"]  # no single test experiment to pick

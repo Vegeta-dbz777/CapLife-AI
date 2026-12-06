@@ -32,8 +32,9 @@ from caplife import six_rul
 from caplife.rul_workflow import landmarks as duration_landmarks
 from caplife.six_rul import (
     HORIZON_FRACTIONS, INTERVAL_MASS, MIN_READINGS, QUANTILES, RUL_OFFSET_H, SIGNALS, SixRULModel,
-    current_limit_used, full_limits, hide_indicators, limit_used, sequences,
+    current_limit_used, full_limits, hide_indicators, limit_used, remaining_dose, sequences, variant_of,
 )
+from caplife import arrhenius
 from caplife.six_sim import LIMIT_RANGES
 from caplife.survival import DurationModel, fit_duration
 
@@ -60,7 +61,7 @@ def built_in() -> SixRULModel:
 def replay_data() -> dict:
     """Simulated capacitors like the built-in training ones, made once per app start (a few seconds)."""
     data = six_rul._fleet_data(REPLAY_CAPACITORS, REPLAY_SEED, "REP", True, 0.0)
-    return {"x": data["x"], "y": data["y"], "path": data["path"]}
+    return {key: data[key] for key in ("x", "varying", "y_wear", "y_gas", "reached", "path")}
 
 
 # --- What happened to each capacitor ------------------------------------------------------------
@@ -82,6 +83,19 @@ def crossing_age(readings: pd.DataFrame, signals: tuple[str, ...], limits: dict)
         return float(hours[0])
     share = (1 - used[k - 1]) / max(used[k] - used[k - 1], 1e-9)
     return float(hours[k - 1] + share * (hours[k] - hours[k - 1]))
+
+
+def ending_mechanism(readings: pd.DataFrame, signals: tuple[str, ...], limits: dict) -> int:
+    """Which mechanism a measured crossing ended the life by: 0 wear-out (capacitance, ESR, leakage), 1 gas
+    (case expansion, H2, pressure), -1 unknown (no crossing, or both kinds at the same reading)."""
+    used = limit_used(readings, limits)[list(signals)]
+    reached = np.flatnonzero(used.max(axis=1).to_numpy(dtype=float) >= 1)
+    if not reached.size:
+        return -1
+    crossed = used.iloc[reached[0]] >= 1
+    wear = bool(crossed[[c for c in signals if c in six_rul.WEAR_SIGNALS]].any())
+    gas = bool(crossed[[c for c in signals if c in six_rul.GAS_SIGNALS]].any())
+    return 0 if wear and not gas else 1 if gas and not wear else -1
 
 
 def failure_mode(readings: pd.DataFrame, label, signals: tuple[str, ...], limits: dict) -> str:
@@ -123,16 +137,26 @@ def random_limits(rng: np.random.Generator) -> dict:
 
 @dataclass
 class Examples:
-    x: list = field(default_factory=list)          # network input windows
-    y: list = field(default_factory=list)          # log(remaining + offset), a lower bound where censored
+    x: list = field(default_factory=list)          # network input windows (every recorded condition group)
+    varying: list = field(default_factory=list)    # condition-dependent columns of every condition variant
+    y: list = field(default_factory=list)          # log(remaining hours + offset) per variant, as if each reading's
+                                                   # conditions held (a lower bound where censored)
+    rate: list = field(default_factory=list)       # aging-clock rate at the reading, per variant
+    gas_rate: list = field(default_factory=list)   # gas-clock rate at the reading, per variant
     observed: list = field(default_factory=list)   # False: wear-out was still ahead (censored)
+    mechanism: list = field(default_factory=list)  # what ended the life: 0 wear-out, 1 gas, -1 unknown
     path: list = field(default_factory=list)       # future fractions of each limit (NaN unknown)
     measured: list = field(default_factory=list)   # which parameters are measured
     weight: list = field(default_factory=list)     # every reading counts equally (see add_capacitor)
 
     def arrays(self) -> dict:
-        return {"x": np.concatenate(self.x).astype(np.float32), "y": np.concatenate(self.y).astype(np.float32),
-                "observed": np.concatenate(self.observed), "path": np.concatenate(self.path).astype(np.float32),
+        return {"x": np.concatenate(self.x).astype(np.float32),
+                "varying": np.concatenate(self.varying).astype(np.float32),
+                "y": np.concatenate(self.y).astype(np.float32),
+                "rate": np.concatenate(self.rate).astype(np.float32),
+                "gas_rate": np.concatenate(self.gas_rate).astype(np.float32),
+                "observed": np.concatenate(self.observed), "mechanism": np.concatenate(self.mechanism),
+                "path": np.concatenate(self.path).astype(np.float32),
                 "measured": np.concatenate(self.measured), "weight": np.concatenate(self.weight).astype(np.float32)}
 
 
@@ -154,18 +178,30 @@ def add_capacitor(examples: Examples, readings: pd.DataFrame, label, mode: str, 
                   limits: dict, rng: np.random.Generator) -> None:
     """Every reading from the third onward, for the lab's limits and some random ones."""
     mask = np.array([signal in signals for signal in SIGNALS])
-    limit_sets = [limits] + [random_limits(rng) for _ in range(ALTERNATE_LIMITS)]
+    # The lab's activation energies stay with every limit set: they describe the capacitor series.
+    activation = {key: full_limits(limits)[key] for key in arrhenius.ACTIVATION_DEFAULTS}
+    limit_sets = [limits] + [{**random_limits(rng), **activation} for _ in range(ALTERNATE_LIMITS)]
+    hours = readings["Hours"].to_numpy(dtype=float)
     for chosen in limit_sets:
         end, observed = wear_out_target(readings, label, mode, signals, chosen)
-        x = sequences(readings, signals, chosen)
-        ages = readings["Hours"].to_numpy(dtype=float)[MIN_READINGS - 1:]
+        x, varying, rates, gas_rates, _ = sequences(readings, signals, chosen, details=True)
+        ages = hours[MIN_READINGS - 1:]
         keep = ages < end
         if not keep.any():
             continue
-        x, ages = x[keep], ages[keep]
+        x, varying, ages = x[keep], varying[keep], ages[keep]
+        now = np.flatnonzero(keep) + MIN_READINGS - 1
         examples.x.append(x)
-        examples.y.append(np.log(end - ages + RUL_OFFSET_H))
+        examples.varying.append(varying)
+        # The target is remaining life in hours as if the reading's conditions had held: remaining aging (each
+        # reading's Arrhenius aging rate until the next) over the aging rate at the reading. Where a measured
+        # crossing shows the mechanism, that part of the network learns the age and the other part only that its
+        # end was still ahead; otherwise the two parts are combined (whichever comes first) to compare.
+        examples.y.append(np.log(remaining_dose(hours, rates, ages, end) / rates[now] + RUL_OFFSET_H))
+        examples.rate.append(rates[now])
+        examples.gas_rate.append(gas_rates[now])
         examples.observed.append(np.full(len(ages), observed))
+        examples.mechanism.append(np.full(len(ages), ending_mechanism(readings, signals, chosen) if observed else -1))
         examples.path.append(_future_fractions(readings, ages, end, chosen) if observed
                              else np.full((len(ages), len(HORIZON_FRACTIONS), len(SIGNALS)), np.nan))
         examples.measured.append(np.tile(mask, (len(ages), 1)))
@@ -177,12 +213,30 @@ def add_capacitor(examples: Examples, readings: pd.DataFrame, label, mode: str, 
 # --- Fine-tuning --------------------------------------------------------------------------------
 
 def _censored_pinball(prediction, target, observed, weight):
-    """Pinball loss; where wear-out was still ahead, only predictions below the bound are penalised."""
+    """Pinball loss of (n, 3) percentiles; where wear-out was still ahead, only predictions below the bound
+    are penalised."""
+    return (_censored_terms(prediction, target, observed) * weight).sum() / weight.sum()
+
+
+def _censored_terms(prediction, target, observed):
     levels = torch.tensor(QUANTILES, dtype=prediction.dtype)
     error = target[:, None] - prediction
     loss = torch.maximum(levels * error, (levels - 1) * error)
-    loss = torch.where(observed[:, None], loss, levels * torch.relu(error))
-    return (loss.mean(dim=1) * weight).sum() / weight.sum()
+    return torch.where(observed[:, None], loss, levels * torch.relu(error)).mean(dim=1)
+
+
+def _lab_loss(q, rate, gas_rate, target, observed, mechanism, weight):
+    """Loss on the lab's capacitors. Where a measured crossing shows which mechanism ended the life, that
+    mechanism's percentiles learn the age and the other's learn only that it was later (a lower bound, as for a
+    capacitor still running); otherwise whichever mechanism comes first is compared with the age."""
+    wear, gas = six_rul.real_log_torch(q[:, 0], rate), six_rul.real_log_torch(q[:, 1], gas_rate)
+    first = torch.minimum(wear, gas)
+    known = mechanism >= 0
+    primary = torch.where((mechanism == 0)[:, None], wear, torch.where((mechanism == 1)[:, None], gas, first))
+    other = torch.where((mechanism == 1)[:, None], wear, gas)
+    terms = (_censored_terms(primary, target, observed)
+             + torch.where(known, _censored_terms(other, target, torch.zeros_like(observed)), 0.0))
+    return (terms * weight).sum() / weight.sum()
 
 
 def _masked_path_pinball(prediction, target, keep, weight):
@@ -214,10 +268,10 @@ def fine_tune(base: SixRULModel, data: dict, replay: dict, seed: int = 7, epochs
     net, path_net = copy.deepcopy(base.net), copy.deepcopy(base.path_net)
     opt = torch.optim.Adam(net.parameters(), lr=LEARNING_RATE)
     path_opt = torch.optim.Adam(path_net.parameters(), lr=LEARNING_RATE)
-    y, observed, weight = (torch.from_numpy(data[k]) for k in ("y", "observed", "weight"))
+    observed, mechanism, weight = (torch.from_numpy(data[k]) for k in ("observed", "mechanism", "weight"))
     path = torch.from_numpy(data["path"])
     has_path = np.isfinite(data["path"]).any(axis=(1, 2))
-    replay_y, replay_path = torch.from_numpy(replay["y"]), torch.from_numpy(replay["path"])
+    replay_path = torch.from_numpy(replay["path"])
     n = len(data["x"])
     for epoch in range(epochs):
         if on_epoch is not None:
@@ -225,17 +279,26 @@ def fine_tune(base: SixRULModel, data: dict, replay: dict, seed: int = 7, epochs
         net.train()
         path_net.train()
         keep = _hide_some(rng, data["measured"])
-        x = torch.from_numpy(hide_indicators(data["x"], keep, six_rul._random_condition_masks(rng, n) | (rng.random((n, 1)) < 0.7)))
+        conditions = six_rul._random_condition_masks(rng, n) | (rng.random((n, 1)) < 0.7)
+        x = torch.from_numpy(hide_indicators(data["x"], keep, conditions, data["varying"]))
+        rows, variant = np.arange(n), variant_of(conditions)
+        y = torch.from_numpy(data["y"][rows, variant])
+        rate = torch.from_numpy(data["rate"][rows, variant])
+        gas_rate = torch.from_numpy(data["gas_rate"][rows, variant])
         k = torch.from_numpy(keep)
         for batch in torch.from_numpy(rng.permutation(n)).split(128):
             sim = torch.from_numpy(rng.choice(len(replay["x"]), len(batch), replace=False))
             sim_keep = six_rul._random_masks(rng, len(batch))
-            sim_x = torch.from_numpy(hide_indicators(replay["x"][sim.numpy()], sim_keep,
-                                                     six_rul._random_condition_masks(rng, len(batch))))
-            ones = torch.ones(len(batch))
+            sim_conditions = six_rul._random_condition_masks(rng, len(batch))
+            picked = sim.numpy()
+            sim_x = torch.from_numpy(hide_indicators(replay["x"][picked], sim_keep, sim_conditions,
+                                                     replay["varying"][picked]))
+            picked_targets = {key: replay[key][picked] for key in ("y_wear", "y_gas", "reached")}
+            sim_y = torch.from_numpy(six_rul._targets(picked_targets, "mechanisms", sim_conditions))
             opt.zero_grad()
-            loss = (_censored_pinball(net(x[batch]), y[batch], observed[batch], weight[batch])
-                    + REPLAY_WEIGHT * _censored_pinball(net(sim_x), replay_y[sim], torch.ones(len(batch), dtype=torch.bool), ones))
+            loss = (_lab_loss(net(x[batch]), rate[batch], gas_rate[batch], y[batch], observed[batch],
+                              mechanism[batch], weight[batch])
+                    + REPLAY_WEIGHT * six_rul._mechanism_pinball(net(sim_x), sim_y))
             loss.backward()
             opt.step()
             rows = batch[torch.from_numpy(has_path[batch.numpy()])]
@@ -346,6 +409,8 @@ class TrainedModel(SixRULModel):
         self.near_adjustments = {key: early if late is None else late for key in self.adjustments}
         # Two stages only: the built-in model's 80-95% stage does not apply to a lab's calibration.
         self.mid_adjustments, self.mid_limit = self.near_adjustments, self.near_limit
+        # The lab's calibration covers its own files, with or without conditions.
+        self.bare_adjustments = (self.adjustments, self.mid_adjustments, self.near_adjustments)
 
     def late(self, readings: pd.DataFrame, measured, limits) -> np.ndarray:
         """At every reading from the third: whether it is late in life (some parameter past LATE_STAGE of its limit)."""
@@ -353,8 +418,9 @@ class TrainedModel(SixRULModel):
         return seen.to_numpy()[MIN_READINGS - 1:].max(axis=1) >= self.near_limit
 
     def raw_quantiles(self, readings: pd.DataFrame, measured, limits) -> np.ndarray:
-        """Wear-out percentiles of log(remaining + offset) at every reading from the third, before calibration."""
-        return six_rul._predict(self.net, sequences(readings, measured, limits))
+        """Wear-out percentiles of log(remaining real hours + offset) at every reading from the third, before
+        calibration: remaining aging over the Arrhenius aging rate."""
+        return self.real_quantiles(readings, measured, limits)
 
     def combined(self, readings: pd.DataFrame, measured, limits) -> tuple[np.ndarray, np.ndarray]:
         """Percentiles of whichever comes first, and the chance it is sudden, at every reading from the third."""
@@ -448,7 +514,7 @@ def train(histories: dict, labels: dict, modes: dict, training: list, signals: t
 # --- Saving and loading -------------------------------------------------------------------------
 
 # Bump when the model inputs or the package layout change; older packages then ask to be trained again.
-MODEL_FORMAT = 1
+MODEL_FORMAT = 3  # 2: Arrhenius aging time and activation energies; 3: separate wear-out and gas clocks
 
 
 class ModelFormatError(ValueError):

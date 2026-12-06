@@ -1,5 +1,5 @@
 {
-  "model_fingerprint": "1c4247bd74596307",
+  "model_fingerprint": "32a58bd4b6193374",
   "studies": [
     {
       "study": "NASA EOS-2",
@@ -14,12 +14,12 @@
       "crossed": 6,
       "predictions": 42,
       "median_true_rul_h": 46.828049690683045,
-      "median_predicted_rul_h": 182.3648223876953,
-      "median_absolute_error_h": 135.65139523217468,
-      "median_relative_error": 4.026965799180945,
+      "median_predicted_rul_h": 304.3367614746094,
+      "median_absolute_error_h": 276.1716957971587,
+      "median_relative_error": 5.757998117250928,
       "trend_median_relative_error": 1.6425728883750104,
-      "interval_coverage": 0.14285714285714285,
-      "share_failed_before_range": 0.8571428571428571,
+      "interval_coverage": 0.0,
+      "share_failed_before_range": 1.0,
       "share_failed_after_range": 0.0
     },
     {
@@ -35,13 +35,13 @@
       "crossed": 8,
       "predictions": 89,
       "median_true_rul_h": 117.60000000000014,
-      "median_predicted_rul_h": 134.50428771972656,
-      "median_absolute_error_h": 30.851277144582724,
-      "median_relative_error": 0.2445327166545989,
+      "median_predicted_rul_h": 129.46125793457028,
+      "median_absolute_error_h": 40.28351980356078,
+      "median_relative_error": 0.3044961150344056,
       "trend_median_relative_error": 0.3858858858858885,
-      "interval_coverage": 0.6966292134831461,
-      "share_failed_before_range": 0.2696629213483146,
-      "share_failed_after_range": 0.033707865168539325
+      "interval_coverage": 0.6853932584269663,
+      "share_failed_before_range": 0.23595505617977527,
+      "share_failed_after_range": 0.07865168539325842
     },
     {
       "study": "NASA ES14",
@@ -57,13 +57,13 @@
       "crossed": 7,
       "predictions": 277,
       "median_true_rul_h": 898.6225186959912,
-      "median_predicted_rul_h": 272.6252746582031,
-      "median_absolute_error_h": 671.4050615991296,
-      "median_relative_error": 0.7930891389649198,
+      "median_predicted_rul_h": 294.1376342773437,
+      "median_absolute_error_h": 613.6021441186608,
+      "median_relative_error": 0.7904035313327702,
       "trend_median_relative_error": 0.9669785579318917,
-      "interval_coverage": 0.07220216606498195,
-      "share_failed_before_range": 0.10469314079422383,
-      "share_failed_after_range": 0.8231046931407943
+      "interval_coverage": 0.10830324909747292,
+      "share_failed_before_range": 0.1371841155234657,
+      "share_failed_after_range": 0.7545126353790613
     }
   ]
 }
