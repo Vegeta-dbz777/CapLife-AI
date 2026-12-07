@@ -28,7 +28,7 @@ from caplife.six_rul import (
 from caplife import operating_conditions as conditions
 from caplife import arrhenius
 from caplife.six_sim import (ATMOSPHERE_KPA, CONDITION_COLUMNS, DEFAULT_RIPPLE_HEATING_K, EOL_LIMITS, HEATING_KEY,
-                             LIMIT_RANGES, RIPPLE_HEATING_RANGE_K, SIGNALS)
+                             LIMIT_RANGES, RATED_TEMP_C, RIPPLE_HEATING_RANGE_K, SIGNALS)
 from caplife.versioning import code_version
 
 ARTIFACT_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "six_rul"
@@ -64,8 +64,9 @@ ACTIVATION_HELP = {
                   "which lowers capacitance and raises ESR and leakage. Aging runs exp(Ea/k_B (1/T_ref − 1/T)) "
                   "times faster at core temperature T (kelvin) than at the 105 °C rating. The default 0.88 eV gives "
                   "the datasheet rule of 2× per 10 °C at 105 °C, and more per 10 °C at lower temperatures. Above the "
-                  "105 °C rating, where no datasheet life applies, aging speeds up a further 2× per 10 °C (life "
-                  "halves about every 5 °C).",
+                  "rating, where no datasheet life applies, aging speeds up a further 2× per 10 °C (life halves about "
+                  "every 5 °C). The rating is the 105 °C ambient of the datasheet's life test, run with the rated "
+                  "ripple current, so this starts at a core of 105 °C plus the core heating at rated ripple.",
     "ea_leakage_ev": "Arrhenius activation energy of the leakage current at the operating temperature (relative to "
                      "25 °C). Leakage current makes hydrogen, so this sets how temperature changes the time to the "
                      "H₂, internal pressure and case expansion limits. Default 0.30 eV.",
@@ -1483,7 +1484,7 @@ def _device_conditions(devices) -> dict:
     return {str(device): dict(stored[str(device)]) for device in devices if stored.get(str(device))}
 
 
-def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series
+def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, limits: dict | None = None
                       ) -> tuple[list[tuple[str, str, str | None]], list[tuple[str, str]]]:
     """Six operating-condition boxes for the selected capacitor, filled with its latest recorded values."""
     stored = st.session_state.setdefault(CONDITIONS_STATE, {})
@@ -1540,7 +1541,7 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series
                   help="The model predicts from the parameters alone. Enter conditions above, or add Ambient_C, "
                        "Core_C, Voltage_V, Rated_V, Ripple_A, Rated_Ripple_A and Ripple_Hz columns to the file.")
         badges.append(("gray", "No conditions recorded"))
-    for level, short, message in conditions.judgements(effective):
+    for level, short, message in conditions.judgements(effective, limits):
         row.badge(short, color=BADGE_COLORS[level], help=message)
         badges.append((BADGE_COLORS[level], short))
     shown = lambda value: "Not recorded" if value is None or not np.isfinite(value) else f"{value:,.2f}"
@@ -1700,7 +1701,7 @@ def render() -> None:
         limits = _limit_inputs(str(device), measured, heating_used)
     with st.container(border=True):
         condition_boxes, badges = _condition_inputs(str(device), conditions.latest(original),
-                                                    conditions.latest(readings))
+                                                    conditions.latest(readings), limits)
     messages, metrics, metrics_note, sections = [], [], None, []
 
     def say(level: str, text: str) -> None:
@@ -1758,15 +1759,23 @@ def render() -> None:
         if bool(last.get("Outside_training_range")):
             beyond = "what the model was trained on" if trained else "the simulated training capacitors"
             say("warning", f"Some readings go beyond {beyond}, so this prediction is an extrapolation.")
+        now = condition_values(readings).iloc[-1]
+        ambient_now = float(now["ambient_temperature"])
+        if np.isfinite(ambient_now) and ambient_now > RATED_TEMP_C:
+            head, rest = conditions.AMBIENT_ABOVE_RATING.format(ambient=ambient_now).split(". ", 1)
+            say("warning", f"**{head}.** {rest} The prediction assumes the capacitor keeps working there, which no "
+                           "manufacturer promises.")
         core_now = float(core_temperature(condition_values(readings), limits[HEATING_KEY])[-1])
-        if np.isfinite(core_now) and core_now > arrhenius.WEAR_REFERENCE_C:
-            say("warning", f"**Core {core_now:.0f} °C is {core_now - arrhenius.WEAR_REFERENCE_C:.0f} °C above the "
-                           f"{arrhenius.WEAR_REFERENCE_C:.0f} °C rating.** No datasheet life applies above the rating: the "
-                           "seal, the electrolyte and gas generation degrade faster there than the Arrhenius law alone "
-                           "predicts. The app therefore ages the capacitor twice as steeply above the rating (life halves "
-                           f"about every 5 °C), here {float(arrhenius.above_rating(core_now)):.1f} times faster than the "
-                           "Arrhenius law alone. Real capacitors run this hot can still fail sooner, often suddenly: "
-                           "treat the remaining life as a best case.")
+        rated = arrhenius.rated_core(limits[HEATING_KEY])
+        if np.isfinite(core_now) and core_now > rated:
+            say("warning", f"**Core {core_now:.0f} °C is {core_now - rated:.0f} °C above the {rated:.0f} °C core of the "
+                           f"rated-life test** ({RATED_TEMP_C:.0f} °C ambient plus {limits[HEATING_KEY]:g} K of heating at "
+                           "the rated ripple current, which flows during the test). No datasheet life applies above the "
+                           "rating: the seal, the electrolyte and gas generation degrade faster there than the Arrhenius "
+                           "law alone predicts. The app therefore ages the capacitor twice as steeply above it (life "
+                           f"halves about every 5 °C), here {float(arrhenius.above_rating(core_now, rated)):.1f} times "
+                           "faster than the Arrhenius law alone. Real capacitors run this hot can still fail sooner, "
+                           "often suddenly: treat the remaining life as a best case.")
     health_cards = _health_card_data(readings, assessment, limits)
     _health_cards(health_cards)
 

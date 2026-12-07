@@ -41,7 +41,10 @@ def test_aging_rates_use_core_temperature_and_activation_energies():
     rates, gas, gas_rates = aging_rates(frame, {"ea_wear_ev": 0.7, "ea_leakage_ev": 0.4})
     assert np.allclose(rates[:, 0], 1.0)  # neither group used
     assert np.allclose(rates[:, 1], 0.8 ** 3)  # voltage only
-    assert np.allclose(rates[:, 2], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0) * [1.0, 2.0, 1.0])
+    # 115 °C is 5 °C above the 110 °C core of the rated-life test (105 °C ambient + the default 5 K ripple heating).
+    assert np.allclose(rates[:, 2], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0) * [1.0, 2 ** 0.5, 1.0])
+    no_heating = aging_rates(frame, {"ea_wear_ev": 0.7, "ea_leakage_ev": 0.4, "ripple_heating_k": 0.0})[0]
+    assert np.allclose(no_heating[:, 2], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0) * [1.0, 2.0, 1.0])
     assert np.allclose(rates[:, 3], rates[:, 2] * 0.8 ** 3)
     assert (gas[:, 0] == 0).all() and (gas[:, 2] != 0).all()
     # The gas clock: leakage current's Arrhenius factor (its own activation energy, 25 °C reference) x voltage ratio.

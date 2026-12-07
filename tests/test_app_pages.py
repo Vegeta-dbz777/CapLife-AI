@@ -173,11 +173,13 @@ def test_monitor_warns_when_the_core_runs_above_the_rating():
     app = open_workspace("Monitor and Predict")
     upload_example(app)
     device = app.selectbox(key="caplife_six_device").value
-    assert not any("above the 105 °C rating" in w.value for w in app.warning)
+    assert not any("core of the rated-life test" in w.value or "rated temperature" in w.value for w in app.warning)
     app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(125.0).run()
     assert not app.exception, app.exception
-    warning = next(w.value for w in app.warning if "above the 105 °C rating" in w.value)
+    warning = next(w.value for w in app.warning if "core of the rated-life test" in w.value)
     assert "No datasheet life applies above the rating" in warning and "best case" in warning
+    ambient = next(w.value for w in app.warning if "Ambient 125 °C is above the 105 °C rated temperature" in w.value)
+    assert "outside the part's specification" in ambient
 
 
 def test_monitor_core_heating_box_is_available_when_the_core_is_estimated():

@@ -230,7 +230,22 @@ def test_planned_conditions_above_the_rating_shorten_life_twice_as_steeply():
     to_95 = conditions.aging_rule_factor(recorded, {"Ambient_C": 95.0})
     to_125 = conditions.aging_rule_factor(recorded, {"Ambient_C": 125.0})
     assert np.isclose(to_95, float(arrhenius.acceleration(78.0, 0.88, 98.0)))  # below the rating: Arrhenius alone
-    # A 128 °C core is 23 °C above the rating: a further 2 ** 2.3 = 4.9 times shorter than Arrhenius alone.
-    assert np.isclose(to_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)) / 2 ** 2.3)
+    # A 128 °C core is 18 °C above the 110 °C core of the rated-life test (105 °C ambient + the default 5 K of
+    # ripple heating): a further 2 ** 1.8 = 3.5 times shorter than Arrhenius alone.
+    assert np.isclose(to_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)) / 2 ** 1.8)
     message = next(m for level, _, m in conditions.judgements(pd.Series({"Core_C": 128.0})) if level == "error")
-    assert "No datasheet life applies above the rating" in message
+    assert "No datasheet life applies above the rating" in message and "110 °C core of the rated-life test" in message
+    # With 12 K of heating the rated-test core is 117 °C: a 112 °C core is close to it but not above.
+    levels = {short: level for level, short, _ in conditions.judgements(pd.Series({"Core_C": 112.0}),
+                                                                         {"ripple_heating_k": 12.0})}
+    assert levels["Core 112 °C"] == "warning"
+
+
+def test_an_ambient_above_the_rating_is_flagged_as_outside_the_datasheet():
+    found = conditions.judgements(pd.Series({"Ambient_C": 110.0, "Core_C": 113.0}), {"ripple_heating_k": 12.0})
+    ambient = [(level, message) for level, short, message in found if short == "Ambient 110 °C"]
+    assert ambient and ambient[0][0] == "error" and "outside the part's specification" in ambient[0][1]
+    # The core is below its 117 °C rated-test core, so only the ambient is an error.
+    assert {short: level for level, short, _ in found}["Core 113 °C"] == "warning"
+    assert not any(short.startswith("Ambient") for _, short, _ in
+                   conditions.judgements(pd.Series({"Ambient_C": 100.0, "Core_C": 105.0})))

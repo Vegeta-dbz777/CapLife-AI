@@ -63,14 +63,19 @@ The network was trained on 57,600 capacitors from a physics-inspired simulator
 (`caplife/six_sim.py`, ambient 40–105 °C): wear-out (electrolyte loss) follows the
 Arrhenius equation, AF = exp(Eₐ/k_B · (1/T_ref − 1/T)) with T in kelvin and
 T_ref = 105 °C, times the cube of applied over rated voltage, and lowers
-capacitance and raises ESR and leakage. Above the 105 °C rating, where no datasheet
+capacitance and raises ESR and leakage. Above the rating, where no datasheet
 life applies (seal, electrolyte vapour pressure and gas degrade faster than the
 Arrhenius law alone predicts), wear-out speeds up a further 2× per 10 °C of core
 temperature, so life halves about every 5 °C there; this is a conservative
 engineering assumption, and the page warns when the core runs above the rating.
+A datasheet's "105 °C, 5,000 h" is the *ambient* of its endurance test, run with the
+rated ripple current flowing, so the rule starts at the core that test reaches:
+105 °C plus the series' core heating at rated ripple (110 °C with the default 5 K).
+The page also warns when the ambient itself is above 105 °C, which is outside any
+datasheet's specification.
 The network needed no retraining for it: the simulator and the network's aging
-clock use the same law, and on 400 new simulated capacitors 76% of true lives fell
-inside the 80% range (77% before), with a median error of 8.4% (8.2%). Ripple current heats the core (less at
+clock use the same law, and on 400 new simulated capacitors 77% of true lives fell
+inside the 80% range, with a median error of 8.2% (the same as with Arrhenius alone). Ripple current heats the core (less at
 higher operating frequencies); half of the capacitors change operating conditions
 part-way through life; leakage current, which rises with temperature by its own
 Arrhenius law (reference 25 °C), generates hydrogen by Faraday's law, and retained
