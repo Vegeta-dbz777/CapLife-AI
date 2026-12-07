@@ -22,8 +22,8 @@ The app uses the default activation energies in the background (0.88 eV matches 
 **Above the rated temperature** (the ambient a datasheet rates the capacitor for, usually 105 °C, given per
 capacitor in the data) no datasheet life applies: the part is outside its specification, and the seal, the
 electrolyte's vapour pressure and gas generation get worse far faster than the Arrhenius law alone predicts. So
-with the ambient above the rating, wear-out speeds up a further 2x for every 5 °C of ambient above it (2x at
-5 °C over, 4x at 10 °C, 16x at 20 °C), on top of Arrhenius. At or below the rating the Arrhenius law applies
+with the ambient above the rating, wear-out speeds up a further 2x for every 3 °C of ambient above it, worked
+out per degree (about 1.26x per °C: 3.2x at 5 °C over, 10x at 10 °C, 102x at 20 °C), on top of Arrhenius. At or below the rating the Arrhenius law applies
 alone. This is a conservative engineering assumption, not a measured law. The simulated training capacitors run
 at ambients up to their 105 °C rating, so it never changes their data.
 """
@@ -49,7 +49,7 @@ ACTIVATION_DEFAULTS = {EA_WEAR_KEY: DEFAULT_EA_WEAR_EV, EA_LEAKAGE_KEY: DEFAULT_
 ACTIVATION_RANGES = {EA_WEAR_KEY: EA_WEAR_RANGE_EV, EA_LEAKAGE_KEY: EA_LEAKAGE_RANGE_EV}
 ACTIVATION_LABELS = {EA_WEAR_KEY: "Activation energy, wear-out", EA_LEAKAGE_KEY: "Activation energy, leakage current"}
 # With the ambient above the rated temperature wear-out speeds up by a further 2x per this many °C of ambient.
-ABOVE_RATING_DOUBLING_K = 5.0
+ABOVE_RATING_DOUBLING_K = 3.0  # a further 2x per 3 °C over the rating: about 1.26x per °C
 
 
 def acceleration(temperature_c, ea_ev, reference_c):

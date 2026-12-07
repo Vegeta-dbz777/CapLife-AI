@@ -223,14 +223,14 @@ def test_ambient_is_estimated_from_the_core_when_not_recorded():
     assert not np.isfinite(conditions.ambient_estimate(pd.Series({"Voltage_V": 10.0}))[0])
 
 
-def test_planned_conditions_above_the_rating_shorten_life_twice_as_steeply():
+def test_planned_conditions_above_the_rating_shorten_life_far_more_steeply():
     recorded = pd.Series({"Ambient_C": 75.0, "Core_C": 78.0, "Voltage_V": 50.0, "Rated_V": 63.0})
     to_95 = conditions.aging_rule_factor(recorded, {"Ambient_C": 95.0})
     to_125 = conditions.aging_rule_factor(recorded, {"Ambient_C": 125.0})
     assert np.isclose(to_95, float(arrhenius.acceleration(78.0, 0.88, 98.0)))  # below the rating: Arrhenius alone
-    # A 125 °C ambient is 20 °C above the 105 °C rating, outside the specification: a further 2 ** (20 / 5) = 16
-    # times shorter than Arrhenius alone (more than the core rule's 2 ** 1.8 for its 128 °C core).
-    assert np.isclose(to_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)) / 16)
+    # A 125 °C ambient is 20 °C above the 105 °C rating, outside the specification: a further 2 ** (20 / 3) = 102
+    # times shorter than Arrhenius alone.
+    assert np.isclose(to_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)) / 2 ** (20 / 3))
     # A 125 °C-rated part in that 125 °C ambient is within its rating: the Arrhenius law alone.
     rated_125 = conditions.aging_rule_factor(recorded, {"Ambient_C": 125.0, "Rated_Temp_C": 125.0})
     assert np.isclose(rated_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)))
@@ -240,7 +240,7 @@ def test_an_ambient_above_the_rating_is_flagged_as_outside_the_datasheet():
     found = conditions.judgements(pd.Series({"Ambient_C": 110.0, "Core_C": 113.0}))
     ambient = [(level, message) for level, short, message in found if short == "Ambient 110 °C"]
     assert ambient and ambient[0][0] == "error" and "outside the part's specification" in ambient[0][1]
-    assert "2.0 times faster" in ambient[0][1]
+    assert "3.2 times faster" in ambient[0][1] and "1.26× per °C" in ambient[0][1]
     # The ambient is judged, not the core, which is shown for information.
     assert {short: level for level, short, _ in found}["Core 113 °C"] == "info"
     levels = lambda values: {short: level for level, short, _ in conditions.judgements(pd.Series(values))}
