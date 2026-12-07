@@ -231,7 +231,7 @@ def all_landmarks(readings: pd.DataFrame, labels: pd.DataFrame, signals: tuple[s
 
 
 MEASUREMENT_TEMPLATE_COLUMNS = ("Cap_ID", "Hours", *SIGNALS, "ESR_Test_Hz", "ESR_Test_Temp_C", "Ambient_C", "Core_C",
-                                "Voltage_V", "Rated_V", "Ripple_A", "Rated_Ripple_A", "Ripple_Hz")
+                                "Voltage_V", "Rated_V", "Ripple_A", "Rated_Ripple_A", "Ripple_Hz", "Rated_Temp_C")
 
 
 # Three example rows: one capacitor in a 105 °C oven test, checked at 0, 100 and 200 h. Units: µF, Ω, µA, µm,
@@ -243,6 +243,7 @@ TEMPLATE_READINGS = pd.DataFrame({
     "Pressure_Abs_kPa": [100.8, 101.7, 102.0], "ESR_Test_Hz": [100000] * 3, "ESR_Test_Temp_C": [25.0] * 3,
     "Ambient_C": [105.1, 104.7, 104.7], "Core_C": [116.6, 117.4, 116.5], "Voltage_V": [58.4] * 3,
     "Rated_V": [63.0] * 3, "Ripple_A": [1.951] * 3, "Rated_Ripple_A": [2.0] * 3, "Ripple_Hz": [120] * 3,
+    "Rated_Temp_C": [105.0] * 3,
 })
 TEMPLATE_HELP = ("Three example rows: one capacitor checked at 0, 100 and 200 h. Replace them with your own readings, "
                  "one row per capacitor per check. Check each capacitor regularly through its life: about 12 to 40 "

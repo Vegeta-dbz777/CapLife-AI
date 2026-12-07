@@ -161,10 +161,6 @@ def _apply_settings(settings: dict) -> None:
     for signal, limit_key in LIMIT_KEYS.items():
         if limit_key in settings.get("limits", {}):
             st.session_state[LIMITS_KEY + signal] = _shown_limit(signal, settings["limits"][limit_key])
-    from caplife.six_rul_page import TEMPERATURE_INPUTS
-    for name in TEMPERATURE_INPUTS:  # activation energies and ripple heating (older models may lack some)
-        if name in settings.get("limits", {}):
-            st.session_state[LIMITS_KEY + name] = float(settings["limits"][name])
     labels ={SPLIT_ROTATE: ROTATE, SPLIT_BY_EXPERIMENT: ONE_TEST, SPLIT_BY_DEVICE: BY_CAPACITOR}
     if settings.get("method") in labels:
         st.session_state["caplife_rul_split_v2"] = labels[settings["method"]]
@@ -277,22 +273,17 @@ def _plain_inputs(source: str) -> tuple[bytes, bytes, str] | None:
     return measurements.getvalue(), outcomes.getvalue(), f"{measurements.name} and {outcomes.name}"
 
 
-def _limit_inputs(measured: tuple[str, ...], heating_used: bool = True) -> dict:
-    """The end-of-life limits that defined failure in the user's test: six boxes like Monitor and Predict's. The core
-    heating box is greyed out when no capacitor needs its core temperature estimated (``heating_used`` False)."""
+def _limit_inputs(measured: tuple[str, ...]) -> dict:
+    """The end-of-life limits that defined failure in the user's test: six boxes like Monitor and Predict's. The
+    temperature law runs in the background with its defaults."""
     from caplife.six_rul import LIMIT_KEYS
     from caplife.six_rul_page import LIMIT_INPUTS, _shown_limit, _stored_limit
     from caplife.six_sim import EOL_LIMITS, LIMIT_RANGES, SIGNALS
     key = lambda signal: LIMITS_KEY + signal
 
-    from caplife.six_rul_page import TEMPERATURE_HELP, TEMPERATURE_INPUTS
-    from caplife.six_sim import HEATING_KEY
-
     def reset():
         for signal in SIGNALS:
             st.session_state[key(signal)] = _shown_limit(signal, EOL_LIMITS[LIMIT_KEYS[signal]])
-        for name, (*_, default) in TEMPERATURE_INPUTS.items():
-            st.session_state[key(name)] = default
 
     with st.container(border=True):
         st.markdown("**End-of-life limits used in your test**",
@@ -315,20 +306,6 @@ def _limit_inputs(measured: tuple[str, ...], heating_used: bool = True) -> dict:
                 help=("Not measured in your data." if signal not in measured else
                       f"Allowed: {_shown_limit(signal, low):g} to {_shown_limit(signal, high):g}."), **kwargs)
             limits[LIMIT_KEYS[signal]] = _stored_limit(signal, shown)
-        st.markdown("**Temperature dependence of your series (Arrhenius)**",
-                    help="Activation energies of your capacitor series, from its datasheet or your own aging tests "
-                         "at two temperatures, and its core heating at the rated ripple current. The model counts time "
-                         "in equivalent aging hours at 105 °C with these.")
-        columns = st.columns(3)
-        for column, (name, (label, step, shown, (low, high), default)) in zip(columns, TEMPERATURE_INPUTS.items()):
-            kwargs = {} if key(name) in st.session_state else {"value": default}
-            unit = "K" if name == HEATING_KEY else "eV"
-            unused = name == HEATING_KEY and not heating_used
-            note = ("Not used for your data: every capacitor's core temperature is recorded (it already includes the "
-                    "ripple heating), or no ripple current is recorded. " if unused else "")
-            limits[name] = float(column.number_input(
-                label, min_value=low, max_value=high, step=step, format=shown, key=key(name), persist_state="session",
-                disabled=unused, help=f"{note}{TEMPERATURE_HELP[name]} Allowed: {low:g} to {high:g} {unit}.", **kwargs))
         st.button("Reset to defaults", on_click=reset, key="caplife_rul_limits_reset")
     return limits
 
@@ -546,10 +523,7 @@ def render() -> None:
     from caplife.six_sim import SIGNALS
     present = tuple(signal for signal in SIGNALS
                     if signal in measurement_frame and measurement_frame[signal].notna().any())
-    from caplife.operating_conditions import ripple_heating_used
-    heating_used = ("Cap_ID" in measurement_frame
-                    and any(ripple_heating_used(group) for _, group in measurement_frame.groupby("Cap_ID", sort=False)))
-    limits = _limit_inputs(present, heating_used)
+    limits = _limit_inputs(present)
     method, calibration, test = _split_settings(experiments)
     data_key = hashlib.sha256(measurements + b"\0" + outcomes).hexdigest()
     run_key = (data_key, json.dumps(limits, sort_keys=True), method, calibration, test)

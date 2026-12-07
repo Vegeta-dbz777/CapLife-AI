@@ -265,13 +265,25 @@ def core_temperature(values: pd.DataFrame, heating_k: float = DEFAULT_RIPPLE_HEA
     return np.where(np.isfinite(core), core, estimate)
 
 
-def _ambient_so_far(readings: pd.DataFrame) -> np.ndarray:
-    """Ambient temperature at every reading, carried forward only: unlike the other conditions it is not carried back
-    to earlier readings, since it decides the steep above-rating aging, and an ambient entered for the future (or
-    recorded later) says nothing about what the capacitor ran in before."""
-    if "Ambient_C" not in readings:
-        return np.full(len(readings), np.nan)
-    return pd.to_numeric(readings["Ambient_C"], errors="coerce").ffill().to_numpy(dtype=float)
+def rating_inputs(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """The ambient and rated temperatures that decide the above-rating aging, at every reading.
+
+    The ambient is carried forward only: unlike the other conditions it is not carried back to earlier readings,
+    since an ambient entered for the future (or written down late) says nothing about what the capacitor ran in
+    before. Where none was recorded it is the core temperature less its ripple heating (the core alone without a
+    ripple record). The rated temperature is the file's ``Rated_Temp_C`` (a datasheet value), 105 °C if not given.
+    """
+    column = lambda name: (pd.to_numeric(readings[name], errors="coerce") if name in readings
+                           else pd.Series(np.nan, index=readings.index))
+    ambient = column("Ambient_C").ffill().to_numpy(dtype=float)
+    values = condition_values(readings)
+    heating = ripple_heating(values["ripple_ratio"].to_numpy(dtype=float),
+                             np.nan_to_num(values["frequency"].to_numpy(dtype=float), nan=120.0),
+                             full_limits(limits)[HEATING_KEY])
+    from_core = values["core_temperature"].to_numpy(dtype=float) - np.where(np.isfinite(heating), heating, 0.0)
+    ambient = np.where(np.isfinite(ambient), ambient, from_core)
+    rated = column("Rated_Temp_C").ffill().bfill().fillna(arrhenius.DEFAULT_RATED_TEMP_C).to_numpy(dtype=float)
+    return ambient, rated
 
 
 def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -290,8 +302,7 @@ def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.
     t_known, v_known = np.isfinite(core), np.isfinite(ratio)
     heat = np.where(t_known, arrhenius.wear_acceleration(np.nan_to_num(core, nan=arrhenius.WEAR_REFERENCE_C),
                                                          limits[arrhenius.EA_WEAR_KEY],
-                                                         arrhenius.rated_core(limits[HEATING_KEY]),
-                                                         _ambient_so_far(readings)), 1.0)
+                                                         *rating_inputs(readings, limits)), 1.0)
     leak = np.where(t_known, arrhenius.leakage_factor(np.nan_to_num(core, nan=25.0), limits[arrhenius.EA_LEAKAGE_KEY]), 1.0)
     volt = np.where(v_known, np.nan_to_num(ratio, nan=1.0), 1.0)
     rates, gas = np.ones((len(readings), VARIANTS)), np.zeros((len(readings), VARIANTS))
@@ -1081,6 +1092,7 @@ class SixRULModel:
             for signal in SIGNALS:
                 row[f"{signal}_health_pct"] = (float(100 * np.clip(1 - fractions[signal], 0, 1))
                                                if signal in measured else np.nan)
+            # Until remaining life can be predicted, the lowest parameter health; see below for after.
             row["Overall_health_pct"] = min(row[f"{signal}_health_pct"] for signal in measured)
             row["Limiting_indicator"] = INDICATOR_LABELS[fractions.idxmax()]
             reached = bool((fractions >= 1 - 1e-9).any())
@@ -1092,6 +1104,13 @@ class SixRULModel:
                     (seen.iloc[index].to_numpy() > self.train_max[columns] * 1.1).any())
             elif reached:
                 row.update({"RUL_low_h": 0.0, "RUL_median_h": 0.0, "RUL_high_h": 0.0, "Outside_training_range": False})
+            if reached:
+                row["Overall_health_pct"] = 0.0
+            elif "RUL_median_h" in row:
+                # The share of the capacitor's whole life still ahead: remaining life over the predicted end-of-life
+                # age. Like remaining life, it moves with the operating conditions.
+                total = row["Hours"] + row["RUL_median_h"]
+                row["Overall_health_pct"] = float(100 * row["RUL_median_h"] / total) if total > 0 else 100.0
             rows.append(row)
         return pd.DataFrame(rows)
 

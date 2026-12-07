@@ -68,6 +68,9 @@ ALIASES = {
     "Ripple_Hz": ("Ripple_Hz", "Ripple frequency (Hz)", "Ripple frequency", "Operating frequency (Hz)",
                   "Operating frequency", "Switching frequency (Hz)", "Switching frequency", "Frequency (Hz)",
                   "Ripple_frequency_Hz"),
+    "Rated_Temp_C": ("Rated_Temp_C", "Rated temperature (C)", "Rated temperature", "Rated temp (C)", "Rated temp",
+                     "T_rated", "Upper category temperature (C)", "Upper category temperature",
+                     "Category temperature (C)", "Max operating temperature (C)"),
     # Optional: the age at which a capacitor actually failed, when known, in the same unit as the time column.
     "Actual_failure_h": ("Actual_failure_h", "Actual failure (h)", "Actual failure", "Actual failure age (h)",
                          "Actual failure age", "Failure age (h)", "Failure age", "Failed at (h)", "Failed at",

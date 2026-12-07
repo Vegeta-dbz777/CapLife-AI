@@ -90,9 +90,10 @@ EXPANSION_NOISE_UM = 0.25  # standard deviation of a precise laser displacement 
 NOISE = {"Capacitance_uF": 0.003, "ESR_ohm": 0.015, "Leakage_uA": 0.03, "H2_Generated_mL_STP": 0.02}
 
 
-CONDITION_COLUMNS = ("Ambient_C", "Core_C", "Voltage_V", "Rated_V", "Ripple_A", "Rated_Ripple_A", "Ripple_Hz")
+CONDITION_COLUMNS = ("Ambient_C", "Core_C", "Voltage_V", "Rated_V", "Ripple_A", "Rated_Ripple_A", "Ripple_Hz",
+                     "Rated_Temp_C")
 RATED_VOLTAGES = (16.0, 25.0, 35.0, 50.0, 63.0, 100.0, 160.0, 250.0, 400.0, 450.0)
-RATED_TEMP_C = 105.0
+RATED_TEMP_C = arrhenius.DEFAULT_RATED_TEMP_C  # used where a capacitor's rated temperature is not given
 CHANGE_SHARE = 0.5  # share of capacitors whose operating conditions change part-way through life
 
 
@@ -118,10 +119,10 @@ def ripple_heating(ripple_ratio, hz, heating_k=SIMULATED_RIPPLE_HEATING_K):
 
 
 def operating_stress(ambient_c, voltage_ratio, ripple_ratio, hz, ea_ev=arrhenius.DEFAULT_EA_WEAR_EV):
-    """Core temperature and wear-out aging rate (Arrhenius, 1 at a 105 °C core and rated voltage; steeper above the
-    core the simulated capacitors reach in their rated-life test, 105 °C ambient plus their 12 K ripple heating)."""
+    """Core temperature and wear-out aging rate (Arrhenius, 1 at a 105 °C core and rated voltage; the simulated
+    capacitors are rated 105 °C and run at ambients up to it)."""
     core = np.asarray(ambient_c, dtype=float) + ripple_heating(ripple_ratio, hz)
-    return core, arrhenius.wear_rate(core, voltage_ratio, ea_ev, arrhenius.rated_core(SIMULATED_RIPPLE_HEATING_K), ambient_c)
+    return core, arrhenius.wear_rate(core, voltage_ratio, ea_ev, ambient_c, RATED_TEMP_C)
 
 
 def _operating(rng: np.random.Generator) -> tuple[float, float, float]:
@@ -179,7 +180,8 @@ def conditions_at(device: dict, hours: np.ndarray) -> dict[str, np.ndarray]:
             "Voltage_V": voltage * device["rated_V"], "Rated_V": np.full(later.shape, device["rated_V"]),
             "Ripple_A": ripple * device["rated_ripple_A"],
             "Rated_Ripple_A": np.full(later.shape, device["rated_ripple_A"]),
-            "Ripple_Hz": np.full(later.shape, device["ripple_Hz"]), "voltage_ratio": voltage}
+            "Ripple_Hz": np.full(later.shape, device["ripple_Hz"]), "Rated_Temp_C": np.full(later.shape, RATED_TEMP_C),
+            "voltage_ratio": voltage}
 
 
 def _state(device: dict, hours: np.ndarray) -> dict[str, np.ndarray]:
@@ -286,6 +288,7 @@ def simulate_device(rng: np.random.Generator, cap_id: str, fine_step_h: float = 
     frame["Ripple_A"] = np.round(conditions["Ripple_A"] * (1 + rng.normal(0, 0.01, len(times))), 3)
     frame["Rated_Ripple_A"] = np.round(conditions["Rated_Ripple_A"], 3)
     frame["Ripple_Hz"] = np.round(conditions["Ripple_Hz"], 0)
+    frame["Rated_Temp_C"] = conditions["Rated_Temp_C"]
     frame.loc[0, "H2_Generated_mL_STP"] = 0.0
     frame.loc[0, "Case_Expansion_um"] = 0.0
     frame["H2_Generated_mL_STP"] = frame["H2_Generated_mL_STP"].clip(lower=0).cummax()

@@ -149,57 +149,53 @@ def test_monitor_takes_user_limits_and_forecasts_parameter_trends():
     upload_example(app)
     device = app.selectbox(key="caplife_six_device").value
     boxes = [box for box in app.number_input if box.key.startswith(f"caplife_six_limit_{device}_")]
-    assert len(boxes) == 9  # six limits, the two activation energies and the core heating at rated ripple
-    assert {box.key.rsplit('_', 2)[-2] + '_' + box.key.rsplit('_', 2)[-1] for box in boxes} >= {'wear_ev', 'leakage_ev'}
-    assert app.number_input(key=f"caplife_six_limit_{device}_ripple_heating_k").value == 5.0
+    assert len(boxes) == 6  # the six limits only: the temperature law runs in the background
+    assert not any(box.key.endswith(("_ev", "_heating_k")) for box in app.number_input)
     assert any("Predicted parameter trends to end of life" in m.value for m in app.markdown)
     before = metric(app, "Overall health")
     app.number_input(key=f"caplife_six_limit_{device}_Capacitance_uF").set_value(40.0).run()
     assert not app.exception
     assert metric(app, "Overall health") != before or before == "100%"
     assert any("Custom limits:" in c.value for c in app.caption)
-    # The example records core temperatures, so the core heating box has nothing to do until a planned ripple
-    # change has to move the recorded core temperature.
-    heating = f"caplife_six_limit_{device}_ripple_heating_k"
-    assert app.number_input(key=heating).disabled
-    assert app.number_input(key=heating).help.startswith("Not used for this capacitor")
-    ripple = app.number_input(key=f"caplife_six_condition_{device}_Ripple_A").value
-    app.number_input(key=f"caplife_six_condition_{device}_Ripple_A").set_value(ripple + 0.5).run()
-    assert not app.exception
-    assert not app.number_input(key=heating).disabled
 
 
-def test_monitor_warns_when_the_core_runs_above_the_rating():
+def test_monitor_overall_health_follows_the_operating_conditions():
     app = open_workspace("Monitor and Predict")
     upload_example(app)
     device = app.selectbox(key="caplife_six_device").value
-    assert not any("core of the rated-life test" in w.value or "rated temperature" in w.value for w in app.warning)
+    ambient = f"caplife_six_condition_{device}_Ambient_C"
+    percent = lambda: float(metric(app, "Overall health").rstrip("%"))
+    life = lambda: metric(app, "Remaining useful life")
+    start, start_life = percent(), life()
+    app.number_input(key=ambient).set_value(60.0).run()
+    assert not app.exception, app.exception
+    cooler, cooler_life = percent(), life()
+    app.number_input(key=ambient).set_value(115.0).run()
+    assert not app.exception, app.exception
+    hotter = percent()
+    # Cooler air: longer remaining life, so more of the capacitor's whole life is still ahead; hotter: less.
+    assert cooler > start > hotter and cooler_life != start_life
+
+
+def test_monitor_warns_when_the_ambient_runs_above_the_rating():
+    app = open_workspace("Monitor and Predict")
+    upload_example(app)
+    device = app.selectbox(key="caplife_six_device").value
+    assert not any("rated temperature" in w.value for w in app.warning)
     app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(125.0).run()
     assert not app.exception, app.exception
-    # The ambient rule (2x per 5 °C above 105 °C: 16x at 125 °C) is the steeper one here, so its warning carries it.
+    # 2x per 5 °C above the 105 °C rating: 16x at 125 °C.
     ambient = next(w.value for w in app.warning if "Ambient 125 °C is above the 105 °C rated temperature" in w.value)
     assert "outside the part's specification" in ambient and "16.0 times faster" in ambient and "best case" in ambient
-    assert not any("core of the rated-life test" in w.value for w in app.warning)
-    # Back within the rating, a hot core still gets the core rule's warning.
-    app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(104.0).run()
-    if app.number_input(key=f"caplife_six_condition_{device}_Ripple_A").value is not None:
-        app.number_input(key=f"caplife_six_condition_{device}_Ripple_A").set_value(
-            3 * app.number_input(key=f"caplife_six_condition_{device}_Rated_Ripple_A").value).run()
+    life_hot = metric(app, "Remaining useful life")
+    # A 125 °C-rated part is within its rating there: no warning, Arrhenius alone, longer life.
+    rated = app.number_input(key=f"caplife_six_condition_{device}_Rated_Temp_C")
+    assert rated.value == 105.0 and rated.placeholder == "105 °C used"  # the example records 105 °C parts
+    rated.set_value(125.0).run()
     assert not app.exception, app.exception
     assert not any("rated temperature" in w.value for w in app.warning)
-    warning = next(w.value for w in app.warning if "core of the rated-life test" in w.value)
-    assert "No datasheet life applies above the rating" in warning
-
-
-def test_monitor_core_heating_box_is_available_when_the_core_is_estimated():
-    from caplife.six_rul import example_fleet
-    measurements, _ = example_fleet()
-    app = open_workspace("Monitor and Predict")
-    app.get("file_uploader")[0].upload("no_core.csv", measurements.drop(columns="Core_C").to_csv(index=False).encode(),
-                                       "text/csv").run()
-    assert not app.exception, app.exception
-    device = app.selectbox(key="caplife_six_device").value
-    assert not app.number_input(key=f"caplife_six_limit_{device}_ripple_heating_k").disabled
+    hours = lambda text: float(text.split()[0].replace(",", ""))
+    assert hours(metric(app, "Remaining useful life")) > 4 * hours(life_hot)
 
 
 def test_train_the_ai_example_passes_without_forecasting():
@@ -219,7 +215,7 @@ def test_train_the_ai_example_passes_without_forecasting():
     # The limits that defined failure start at the defaults; the comparison includes the built-in model.
     assert app.number_input(key="caplife_rul_limit_Capacitance_uF").value == 20.0
     assert app.number_input(key="caplife_rul_limit_ESR_ohm").value == 100.0  # shown as % rise
-    assert app.number_input(key="caplife_rul_limit_ripple_heating_k").disabled  # the example records core temperatures
+    assert not any(box.key.endswith(("_ev", "_heating_k")) for box in app.number_input)  # temperature in the background
     models = next(d.value for d in app.dataframe if "Model" in d.value)["Model"].tolist()
     assert models == ["Your trained model", "Built-in model", "Average lifetime only"]
     assert any(e.label == "What your data tested" for e in app.expander)
