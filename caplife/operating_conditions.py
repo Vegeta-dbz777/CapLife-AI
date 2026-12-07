@@ -53,18 +53,22 @@ def planned_core(recorded: pd.Series, planned: dict, limits: dict | None = None)
 
     The recorded core temperature moves with the ambient temperature and with the change in ripple
     heating (the series' heating at the rated ripple current in ``limits``, default 5 K; less at higher
-    frequencies).
+    frequencies). Where no ambient temperature was recorded, the ambient it ran in is taken as the recorded
+    core temperature less its ripple heating, so a planned ambient temperature still moves the core.
     """
     heating_k = _heating_k(limits)
     core = recorded.get("Core_C", np.nan)
     if not np.isfinite(core):
         return np.nan
     value = lambda column: planned.get(column, recorded.get(column, np.nan))
-    ambient_change = value("Ambient_C") - recorded.get("Ambient_C", np.nan)
-    core = core + (ambient_change if np.isfinite(ambient_change) else 0.0)
     before = _heating(recorded.get("Ripple_A", np.nan), recorded.get("Rated_Ripple_A", np.nan),
                       recorded.get("Ripple_Hz", np.nan), heating_k)
     after = _heating(value("Ripple_A"), value("Rated_Ripple_A"), value("Ripple_Hz"), heating_k)
+    ambient_before = recorded.get("Ambient_C", np.nan)
+    if not np.isfinite(ambient_before):
+        ambient_before = core - (before if np.isfinite(before) else 0.0)
+    ambient_change = value("Ambient_C") - ambient_before
+    core = core + (ambient_change if np.isfinite(ambient_change) else 0.0)
     if np.isfinite(before) and np.isfinite(after):
         core += after - before
     return float(core)

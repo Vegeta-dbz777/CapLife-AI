@@ -191,6 +191,26 @@ def test_planned_ripple_change_moves_the_core_by_the_series_heating():
                       float(arrhenius.acceleration(100.0, 0.88, 103.75)))
 
 
+def test_planned_ambient_moves_a_recorded_core_when_no_ambient_was_recorded():
+    from caplife.six_sim import HEATING_KEY
+    # A charger logs its own core temperature and ripple current, but not the air around it.
+    recorded = pd.Series({"Ambient_C": np.nan, "Core_C": 80.0, "Ripple_A": 1.0, "Rated_Ripple_A": 2.0,
+                          "Ripple_Hz": 120.0, "Voltage_V": 40.0, "Rated_V": 50.0})
+    # It ran in 80 - 12 * 0.25 = 77 °C, so a planned 97 °C ambient puts the core at 100 °C.
+    assert np.isclose(conditions.planned_core(recorded, {"Ambient_C": 97.0}, {HEATING_KEY: 12.0}), 100.0)
+    # With a ripple change too, the core is the planned ambient plus the new heating.
+    assert np.isclose(conditions.planned_core(recorded, {"Ambient_C": 97.0, "Ripple_A": 2.0}, {HEATING_KEY: 12.0}),
+                      97.0 + 12.0)
+    assert conditions.aging_rule_factor(recorded, {"Ambient_C": 97.0}, {HEATING_KEY: 12.0}) < 0.3
+    readings = pd.DataFrame([recorded.to_dict()] * 3).assign(Hours=[0.0, 500.0, 1000.0])
+    changed = conditions.with_planned(readings, {"Ambient_C": 97.0}, {HEATING_KEY: 12.0})
+    assert np.isclose(changed["Core_C"].iloc[-1], 100.0) and (changed["Core_C"].iloc[:-1] == 80.0).all()
+    assert conditions.ripple_heating_used(readings, {"Ambient_C": 97.0})  # the setting sets the ambient it ran in
+    # Without any ripple record, the recorded core is taken as the ambient it ran in.
+    bare = recorded.drop(["Ripple_A", "Rated_Ripple_A", "Ripple_Hz"])
+    assert np.isclose(conditions.planned_core(bare, {"Ambient_C": 90.0}), 90.0)
+
+
 def test_core_heating_setting_is_used_only_where_it_can_change_a_core_temperature():
     readings = pd.DataFrame({"Hours": [0.0, 500.0, 1000.0], "Ambient_C": 95.0, "Core_C": 98.0, "Voltage_V": 40.0,
                              "Rated_V": 50.0, "Ripple_A": 1.0, "Rated_Ripple_A": 2.0, "Ripple_Hz": 120.0})
