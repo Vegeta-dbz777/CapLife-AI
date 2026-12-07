@@ -118,9 +118,10 @@ def ripple_heating(ripple_ratio, hz, heating_k=SIMULATED_RIPPLE_HEATING_K):
 
 
 def operating_stress(ambient_c, voltage_ratio, ripple_ratio, hz, ea_ev=arrhenius.DEFAULT_EA_WEAR_EV):
-    """Core temperature and wear-out aging rate (Arrhenius, 1 at the rated temperature and voltage)."""
+    """Core temperature and wear-out aging rate (Arrhenius, 1 at a 105 °C core and rated voltage; steeper above the
+    core the simulated capacitors reach in their rated-life test, 105 °C ambient plus their 12 K ripple heating)."""
     core = np.asarray(ambient_c, dtype=float) + ripple_heating(ripple_ratio, hz)
-    return core, arrhenius.wear_rate(core, voltage_ratio, ea_ev)
+    return core, arrhenius.wear_rate(core, voltage_ratio, ea_ev, arrhenius.rated_core(SIMULATED_RIPPLE_HEATING_K), ambient_c)
 
 
 def _operating(rng: np.random.Generator) -> tuple[float, float, float]:

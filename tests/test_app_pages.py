@@ -173,11 +173,22 @@ def test_monitor_warns_when_the_core_runs_above_the_rating():
     app = open_workspace("Monitor and Predict")
     upload_example(app)
     device = app.selectbox(key="caplife_six_device").value
-    assert not any("above the 105 °C rating" in w.value for w in app.warning)
+    assert not any("core of the rated-life test" in w.value or "rated temperature" in w.value for w in app.warning)
     app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(125.0).run()
     assert not app.exception, app.exception
-    warning = next(w.value for w in app.warning if "above the 105 °C rating" in w.value)
-    assert "No datasheet life applies above the rating" in warning and "best case" in warning
+    # The ambient rule (2x per 5 °C above 105 °C: 16x at 125 °C) is the steeper one here, so its warning carries it.
+    ambient = next(w.value for w in app.warning if "Ambient 125 °C is above the 105 °C rated temperature" in w.value)
+    assert "outside the part's specification" in ambient and "16.0 times faster" in ambient and "best case" in ambient
+    assert not any("core of the rated-life test" in w.value for w in app.warning)
+    # Back within the rating, a hot core still gets the core rule's warning.
+    app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(104.0).run()
+    if app.number_input(key=f"caplife_six_condition_{device}_Ripple_A").value is not None:
+        app.number_input(key=f"caplife_six_condition_{device}_Ripple_A").set_value(
+            3 * app.number_input(key=f"caplife_six_condition_{device}_Rated_Ripple_A").value).run()
+    assert not app.exception, app.exception
+    assert not any("rated temperature" in w.value for w in app.warning)
+    warning = next(w.value for w in app.warning if "core of the rated-life test" in w.value)
+    assert "No datasheet life applies above the rating" in warning
 
 
 def test_monitor_core_heating_box_is_available_when_the_core_is_estimated():

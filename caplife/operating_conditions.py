@@ -26,6 +26,20 @@ PLANNED_INPUTS = (
 )
 
 
+AMBIENT_ABOVE_RATING = (f"Ambient {{ambient:.0f}} °C is above the {RATED_TEMP_C:.0f} °C rated temperature. A datasheet's "
+                        "rated (upper category) temperature is the air around the capacitor, and no datasheet allows "
+                        "running it in hotter air: this is outside the part's specification, not just a shorter life. "
+                        "Wear-out is therefore taken to speed up far more steeply there: a further 2× for every "
+                        f"{arrhenius.AMBIENT_ABOVE_RATING_DOUBLING_K:g} °C of ambient above {RATED_TEMP_C:.0f} °C, here "
+                        "{factor:.1f} times faster than the Arrhenius law alone.")
+
+
+def ambient_above_rating(ambient: float) -> str:
+    """The judgement of an ambient temperature above the rating, with the extra wear-out speed-up it brings."""
+    factor = float(arrhenius.above_rating(-np.inf, arrhenius.WEAR_REFERENCE_C, ambient))
+    return AMBIENT_ABOVE_RATING.format(ambient=ambient, factor=factor)
+
+
 def recorded_columns(readings: pd.DataFrame) -> list[str]:
     """Condition columns with at least one value."""
     return [column for column in CONDITION_COLUMNS if column in readings and readings[column].notna().any()]
@@ -101,8 +115,10 @@ def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = 
     before_c, after_c = _core_estimate(recorded, heating_k), _core_estimate(after, heating_k)
     if not (np.isfinite(before_c) and np.isfinite(after_c)):
         return None
-    ea = full_limits(limits)[arrhenius.EA_WEAR_KEY]
-    factor = float(arrhenius.wear_acceleration(before_c, ea) / arrhenius.wear_acceleration(after_c, ea))
+    ea, rated = full_limits(limits)[arrhenius.EA_WEAR_KEY], arrhenius.rated_core(heating_k)
+    ambient = lambda values: float(values.get("Ambient_C", np.nan))
+    factor = float(arrhenius.wear_acceleration(before_c, ea, rated, ambient(recorded))
+                   / arrhenius.wear_acceleration(after_c, ea, rated, ambient(after)))
     ratio = lambda values: values.get("Voltage_V", np.nan) / values.get("Rated_V", np.nan)
     with np.errstate(divide="ignore", invalid="ignore"):
         v_before, v_after = ratio(recorded), ratio(after)
@@ -124,7 +140,8 @@ def _rates(values: pd.DataFrame, use_voltage: bool, limits: dict | None = None) 
     limits = full_limits(limits)
     core = values.apply(_core_estimate, axis=1, heating_k=limits[HEATING_KEY]).to_numpy(dtype=float)
     ratio = (values["Voltage_V"] / values["Rated_V"]).to_numpy(dtype=float) if use_voltage else np.ones(len(values))
-    return (arrhenius.wear_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY]),
+    return (arrhenius.wear_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY], arrhenius.rated_core(limits[HEATING_KEY]),
+                                values["Ambient_C"].to_numpy(dtype=float)),
             arrhenius.leakage_factor(core, limits[arrhenius.EA_LEAKAGE_KEY]) * ratio)
 
 
@@ -208,8 +225,13 @@ def ripple_heating_used(readings: pd.DataFrame, planned: dict | None = None) -> 
     return not np.allclose(*cores, equal_nan=True)
 
 
-def judgements(values: pd.Series) -> list[tuple[str, str, str]]:
-    """(level, short label, message) for one set of conditions in user units; level 'error', 'warning' or 'info'."""
+def judgements(values: pd.Series, limits: dict | None = None) -> list[tuple[str, str, str]]:
+    """(level, short label, message) for one set of conditions in user units; level 'error', 'warning' or 'info'.
+
+    A recorded core temperature is judged against the core of the datasheet's endurance test (the 105 °C rated
+    ambient plus the series' core heating at rated ripple, from ``limits``); an ambient temperature against the
+    105 °C rating itself, which datasheets give for the surrounding air.
+    """
     derived = condition_values(pd.DataFrame([values]))
     ratio = lambda name: float(derived[name].iloc[0])
     notes = []
@@ -240,22 +262,32 @@ def judgements(values: pd.Series) -> list[tuple[str, str, str]]:
         else:
             notes.append(("info", f"Ripple {ripple:.0%} of rated", f"Ripple current is {ripple:.0%} of the rated ripple "
                                   f"current{at}."))
-    core = float(values.get("Core_C", np.nan))
-    hot = core if np.isfinite(core) else float(values.get("Ambient_C", np.nan))
-    which = "Core" if np.isfinite(core) else "Ambient"
-    if np.isfinite(hot):
-        if hot > RATED_TEMP_C:
-            notes.append(("error", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is above the {RATED_TEMP_C:.0f} °C rating of "
-                                   "a typical long-life series. No datasheet life applies above the rating, so wear-out is "
-                                   "taken to speed up twice as steeply there as by the Arrhenius law: the last 10 °C of heat "
-                                   f"cut wear-out life about {arrhenius.per_10c(hot - 10):.1f}-fold."))
-        elif hot > RATED_TEMP_C - 10:
-            notes.append(("warning", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is within 10 °C of a {RATED_TEMP_C:.0f} °C "
-                                     "rating; by the Arrhenius law (0.88 eV) running 10 °C cooler lengthens wear-out life "
-                                     f"about {arrhenius.per_10c(hot - 10):.1f}-fold."))
+    limits = full_limits(limits)
+    heating_k, ea = limits[HEATING_KEY], limits[arrhenius.EA_WEAR_KEY]
+    core, ambient = float(values.get("Core_C", np.nan)), float(values.get("Ambient_C", np.nan))
+    if np.isfinite(core):
+        rated, rule = arrhenius.rated_core(heating_k), (
+            f"the {arrhenius.rated_core(heating_k):.0f} °C core of the rated-life test ({RATED_TEMP_C:.0f} °C ambient "
+            f"plus {heating_k:g} K of heating at the rated ripple current)")
+        hot, which = core, "Core"
+    else:
+        rated, rule, hot, which = RATED_TEMP_C, f"the {RATED_TEMP_C:.0f} °C rating of a typical long-life series", ambient, "Ambient"
+    per_10 = lambda: arrhenius.per_10c(hot - 10, ea, arrhenius.rated_core(heating_k))
+    if np.isfinite(hot) and not (which == "Ambient" and hot > RATED_TEMP_C):  # that is judged just below
+        if hot > rated:
+            notes.append(("error", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is above {rule}. No "
+                                   "datasheet life applies above the rating, so wear-out is taken to speed up twice as "
+                                   "steeply there as by the Arrhenius law: the last 10 °C of heat cut wear-out life "
+                                   f"about {per_10():.1f}-fold."))
+        elif hot > rated - 10:
+            notes.append(("warning", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is within 10 °C of {rule}; "
+                                     f"by the Arrhenius law ({ea:.2f} eV) running 10 °C cooler lengthens wear-out life "
+                                     f"about {per_10():.1f}-fold."))
         else:
-            notes.append(("info", f"{which} {hot:.0f} °C", f"{which} temperature is {hot:.0f} °C, at least 10 °C below a "
-                                  f"{RATED_TEMP_C:.0f} °C rating."))
+            notes.append(("info", f"{which} {hot:.0f} °C", f"{which} temperature is {hot:.0f} °C, at least 10 °C below "
+                                  f"{rule}."))
+    if np.isfinite(ambient) and ambient > RATED_TEMP_C:
+        notes.append(("error", f"Ambient {ambient:.0f} °C", ambient_above_rating(ambient)))
     outside = conditions_outside_training(derived.iloc[0])
     if outside:
         notes.append(("warning", "Outside training range", "Outside the conditions the model was trained on, so its prediction is an "
@@ -263,9 +295,9 @@ def judgements(values: pd.Series) -> list[tuple[str, str, str]]:
     return notes
 
 
-def stress_notes(values: pd.Series) -> list[tuple[str, str]]:
+def stress_notes(values: pd.Series, limits: dict | None = None) -> list[tuple[str, str]]:
     """(level, message) judgements of one set of conditions in user units: 'error', 'warning' or 'info'."""
-    return [(level, message) for level, _, message in judgements(values)]
+    return [(level, message) for level, _, message in judgements(values, limits)]
 
 
 def summary_columns(readings: pd.DataFrame) -> dict:
