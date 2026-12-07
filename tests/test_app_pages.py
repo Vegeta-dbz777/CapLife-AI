@@ -169,6 +169,17 @@ def test_monitor_takes_user_limits_and_forecasts_parameter_trends():
     assert not app.number_input(key=heating).disabled
 
 
+def test_monitor_warns_when_the_core_runs_above_the_rating():
+    app = open_workspace("Monitor and Predict")
+    upload_example(app)
+    device = app.selectbox(key="caplife_six_device").value
+    assert not any("above the 105 °C rating" in w.value for w in app.warning)
+    app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(125.0).run()
+    assert not app.exception, app.exception
+    warning = next(w.value for w in app.warning if "above the 105 °C rating" in w.value)
+    assert "No datasheet life applies above the rating" in warning and "best case" in warning
+
+
 def test_monitor_core_heating_box_is_available_when_the_core_is_estimated():
     from caplife.six_rul import example_fleet
     measurements, _ = example_fleet()
