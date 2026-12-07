@@ -341,6 +341,9 @@ def _device_limits(devices) -> dict:
     return {str(device): full_limits(stored.get(str(device))) for device in devices}
 
 
+AMBIENT_FROM_CORE = ("Not recorded in the data, but the core temperature is. The ambient it ran in is taken as the "
+                     "core temperature less its ripple heating (the core heating setting with the limits), so a value "
+                     "entered here moves the core temperature by the difference.")
 HEATING_UNUSED = ("Not used for this capacitor: its data records the core temperature, which already includes the "
                   "ripple heating, or it records no ripple current. It is used when the core temperature has to be "
                   "estimated, or when you change the ripple current or frequency under operating conditions.")
@@ -1520,7 +1523,9 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series
         columns[index % 3].number_input(
             f"{label} ({unit})", min_value=0.0, step=step, format="%g", key=widget(column), persist_state="session", on_change=changed, args=(column,),
             placeholder="Not recorded",
-            help=(f"Latest recorded: {seen:,.4g} {unit}." if np.isfinite(seen) else "Not recorded in the data."),
+            help=(f"Latest recorded: {seen:,.4g} {unit}." if np.isfinite(seen) else
+                  AMBIENT_FROM_CORE if column == "Ambient_C" and np.isfinite(recorded.get("Core_C", np.nan)) else
+                  "Not recorded in the data."),
             **kwargs)
     row = st.container(horizontal=True, vertical_alignment="center")
     row.button("Reset to recorded conditions", on_click=reset, key=f"caplife_six_condition_reset_{device}",
