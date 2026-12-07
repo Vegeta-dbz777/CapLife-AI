@@ -184,9 +184,9 @@ def test_monitor_warns_when_the_ambient_runs_above_the_rating():
     assert not any("rated temperature" in w.value for w in app.warning)
     app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(125.0).run()
     assert not app.exception, app.exception
-    # 2x per 5 °C above the 105 °C rating: 16x at 125 °C.
+    # 2x per 3 °C above the 105 °C rating: 2 ** (20 / 3) = 101.6x at 125 °C.
     ambient = next(w.value for w in app.warning if "Ambient 125 °C is above the 105 °C rated temperature" in w.value)
-    assert "outside the part's specification" in ambient and "16.0 times faster" in ambient and "best case" in ambient
+    assert "outside the part's specification" in ambient and "101.6 times faster" in ambient and "best case" in ambient
     life_hot = metric(app, "Remaining useful life")
     # A 125 °C-rated part is within its rating there: no warning, Arrhenius alone, longer life.
     rated = app.number_input(key=f"caplife_six_condition_{device}_Rated_Temp_C")
@@ -195,7 +195,7 @@ def test_monitor_warns_when_the_ambient_runs_above_the_rating():
     assert not app.exception, app.exception
     assert not any("rated temperature" in w.value for w in app.warning)
     hours = lambda text: float(text.split()[0].replace(",", ""))
-    assert hours(metric(app, "Remaining useful life")) > 4 * hours(life_hot)
+    assert hours(metric(app, "Remaining useful life")) > 50 * hours(life_hot)
 
 
 def test_train_the_ai_example_passes_without_forecasting():

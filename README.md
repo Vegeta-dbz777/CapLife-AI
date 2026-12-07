@@ -47,8 +47,12 @@ the air around the capacitor, so the rule is judged by the ambient:
   near 105 °C and 2.7× near 40 °C), times the cube of applied over rated
   voltage. Gas generation follows leakage current's own Arrhenius law (0.30 eV).
 - **Ambient above the rated temperature:** the capacitor is outside its
-  specification, and aging speeds up a further 2× for every 5 °C of ambient over
-  the rating (2× at 110 °C, 4× at 115 °C, 16× at 125 °C for a 105 °C part). The
+  specification, and aging speeds up a further 2× for every 3 °C of ambient over
+  the rating, worked out per degree (about 1.26× per °C: 3.2× at 110 °C, 10× at
+  115 °C, 102× at 125 °C for a 105 °C part). Below the rating the rated
+  temperature changes no prediction: how fast a capacitor ages is read from its
+  own measured drift, so a higher rating does not make the same capacitor last
+  longer. The
   page warns, with the speed-up, and treats the remaining life as a best case.
 
 When the ambient is not recorded it is estimated as the core temperature less

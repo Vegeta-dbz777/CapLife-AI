@@ -312,7 +312,9 @@ AMBIENT_FROM_CORE = ("Not recorded in the data, but the core temperature is. The
                      "the difference.")
 RATED_TEMP_HELP = ("The capacitor's rated (upper category) temperature from its datasheet, e.g. 105 °C in "
                    "\"105 °C, 5,000 h\". Below it, aging follows the Arrhenius law; with the ambient above it, the "
-                   "capacitor is outside its specification and ages a further 2× faster for every 5 °C over. 105 °C "
+                   "capacitor is outside its specification and ages a further 2× faster for every 3 °C over (about "
+                   "1.26× per °C). Below the rating it changes no prediction: how fast this capacitor ages is read "
+                   "from its own measured drift, so a higher rating does not make the same capacitor last longer. 105 °C "
                    "is used when the data does not give it.")
 
 
@@ -1268,7 +1270,7 @@ def _model_card(measured: tuple[str, ...]) -> None:
         "life ends. **Wear-out** (capacitance, ESR or leakage reaching its limit) runs on an aging clock: each real "
         "hour counts as the wear-out Arrhenius factor relative to 105 °C (activation energy 0.88 eV), times "
         "(V/V_rated)³, and, with the ambient above the capacitor's rated temperature (105 °C if not given), a "
-        "further 2× for every 5 °C over it. **Gas** (H₂, internal pressure or case expansion reaching its limit) runs on a "
+        "further 2× for every 3 °C over it (about 1.26× per °C). **Gas** (H₂, internal pressure or case expansion reaching its limit) runs on a "
         "gas clock: the leakage current's Arrhenius factor relative to 25 °C (activation energy 0.30 eV), "
         "times V/V_rated. One part of the network predicts the remaining time to the wear-out limits on the aging "
         "clock, and it does not read the gas clock, so the conditions ahead cannot change it; another predicts the "
@@ -1465,7 +1467,7 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
                      "life, end of life, overall health and the parameter forecasts change if the capacitor runs at "
                      "those conditions from its latest reading on; the measured history stays as it is. Temperature "
                      "is handled in the background: below the rated temperature aging follows the Arrhenius law, "
-                     "and above it the capacitor ages a further 2× faster for every 5 °C over.")
+                     "and above it the capacitor ages a further 2× faster for every 3 °C over (about 1.26× per °C).")
     own = stored.get(device, {})
     for index, (column, label, unit, step) in enumerate(conditions.PLANNED_INPUTS):
         if index % conditions.PLANNED_ROW == 0:  # one row at a time, so a phone stacks them in reading order

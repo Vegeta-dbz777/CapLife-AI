@@ -32,7 +32,8 @@ AMBIENT_ABOVE_RATING = ("Ambient {ambient:.0f} °C{estimated} is above the {rate
                         "rated temperature is the air around the capacitor, and no datasheet allows running it in hotter "
                         "air: this is outside the part's specification, not just a shorter life. Aging is therefore taken "
                         f"to speed up far more steeply there: a further 2× for every {arrhenius.ABOVE_RATING_DOUBLING_K:g} °C "
-                        "of ambient above the rating, here {factor:.1f} times faster than the Arrhenius law alone.")
+                        f"of ambient above the rating (about {2 ** (1 / arrhenius.ABOVE_RATING_DOUBLING_K):.2f}× per °C), "
+                        "here {factor:.1f} times faster than the Arrhenius law alone.")
 
 
 def rated_temperature(values: pd.Series | dict) -> float:
