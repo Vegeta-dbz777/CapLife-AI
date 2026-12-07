@@ -46,12 +46,12 @@ def test_condition_features_are_ratios_carried_forward_and_flagged():
     assert values["ripple_ratio"].eq(0.5).all() and values["core_temperature"].isna().all()
     x, varying, rates, gas_rates, available = sequences(frame, ("Capacitance_uF", "ESR_ohm", "Leakage_uA"),
                                                         details=True)
-    # Temperature is known from the ambient plus ripple heating; voltage from applied over rated.
-    assert x[-1, -1, COND_KNOWN].tolist() == [1, 1] and available == 3
+    # Temperature is known from the ambient plus ripple heating; voltage from applied over rated; no rated life.
+    assert x[-1, -1, COND_KNOWN].tolist() == [1, 1, 0] and available == 6
     hidden = hide_indicators(x, np.ones((len(x), len(SIGNALS)), bool), np.zeros((len(x), K), bool), varying)
     assert not hidden[:, :, COND_KNOWN].any() and not hidden[:, :, GAS].any()
-    # Without conditions, time is in real hours (log1p of hours / 1000).
-    assert np.isclose(hidden[-1, -1, 0], np.log1p(4.0))
+    # Without conditions, time is in real hours (log1p of hours / 1000), times the seal's constant extra aging.
+    assert np.isclose(hidden[-1, -1, 0], np.log1p(4.0 * (1 + arrhenius.SEAL_RATE)))
 
 
 def test_planned_conditions_replace_only_the_newest_reading():
@@ -90,15 +90,25 @@ def test_model_predicts_shorter_life_under_harsher_planned_conditions():
     assert shorter >= 5
 
 
+def _rule(core_before, core_after, voltage_before=1.0, voltage_after=1.0, ea=0.72, extra_after=1.0):
+    """The aging law's factor: Arrhenius x (V/V_rated)^2 plus the seal's own aging, before over after."""
+    rate = lambda core, v, extra=1.0: (float(arrhenius.acceleration(core, ea, 105.0)) * extra * v ** 2
+                                       + arrhenius.SEAL_RATE)
+    return rate(core_before, voltage_before) / rate(core_after, voltage_after, extra_after)
+
+
 def test_aging_rule_factor_follows_arrhenius_and_voltage_rules():
     recorded = pd.Series({"Ambient_C": 80.0, "Core_C": 90.0, "Voltage_V": 40.0, "Rated_V": 50.0})
-    # 90 -> 80 °C core with Ea = 0.88 eV: exp(Ea/k_B (1/353.15 K - 1/363.15 K)) = 2.22, more than 2x below 105 °C.
-    expected = np.exp(0.88 / 8.617333262e-5 * (1 / 353.15 - 1 / 363.15))
+    # 90 -> 80 °C core with Ea = 0.72 eV: 1.9x by Arrhenius alone, less with the seal's own aging, which cooling
+    # does not slow.
+    expected = _rule(90.0, 80.0, 0.8, 0.8)
     assert np.isclose(conditions.aging_rule_factor(recorded, {"Ambient_C": 70.0}), expected)
-    assert 2.2 < expected < 2.3
+    assert 1.5 < expected < float(arrhenius.acceleration(90.0, 0.72, 80.0)) < 1.95
     assert np.isclose(conditions.aging_rule_factor(recorded, {"Ambient_C": 70.0}, {"ea_wear_ev": 0.6}),
-                      np.exp(0.6 / 8.617333262e-5 * (1 / 353.15 - 1 / 363.15)))
-    assert np.isclose(conditions.aging_rule_factor(recorded, {"Voltage_V": 20.0}), 8.0)  # half the voltage: 2³
+                      _rule(90.0, 80.0, 0.8, 0.8, ea=0.6))
+    # Half the voltage: up to 4x (the square), less with the seal's own aging.
+    halved = conditions.aging_rule_factor(recorded, {"Voltage_V": 20.0})
+    assert np.isclose(halved, _rule(90.0, 90.0, 0.8, 0.4)) and 2.5 < halved < 4.0
     assert conditions.aging_rule_factor(pd.Series({"Voltage_V": 40.0, "Rated_V": 50.0}), {"Voltage_V": 20.0}) is None
 
 
@@ -130,6 +140,13 @@ def test_alternative_history_matches_the_simulator_had_it_always_run_cooler():
     device = sim._device(rng)
     while np.isfinite(device["change_h"]):
         device = sim._device(rng)
+    # A capacitor exactly as its datasheet says (no capacitor-to-capacitor spread of wear-out or seal aging), which
+    # the app's aging law describes exactly.
+    acceleration = float(sim.operating_stress(device["ambient_C"], device["voltage_ratio"], device["ripple_ratio"],
+                                              device["ripple_Hz"], device["ea_wear_ev"])[1])
+    device["tau_rated_h"] = device["rated_life_h"] * sim.LIFE_TO_TAU
+    device["seal_h"] = sim.SEAL_LIFE_H
+    device["tau_h"] = device["tau2_h"] = sim._tau(acceleration, device["tau_rated_h"], device["seal_h"])
     hours = np.linspace(0, 0.8 * device["tau_h"], 12)
     state = sim._state(device, hours)
     conditions_now = sim.conditions_at(device, hours)
@@ -144,12 +161,10 @@ def test_alternative_history_matches_the_simulator_had_it_always_run_cooler():
     ratio = (planned["Voltage_V"] / device["rated_V"], planned["Ripple_A"] / device["rated_ripple_A"])
     core, acceleration = (float(v) for v in sim.operating_stress(planned["Ambient_C"], *ratio, device["ripple_Hz"],
                                                                  device["ea_wear_ev"]))
-    tau_rated = device["tau_h"] * float(sim.operating_stress(device["ambient_C"], device["voltage_ratio"],
-                                                             device["ripple_ratio"], device["ripple_Hz"],
-                                                             device["ea_wear_ev"])[1])
+    tau = sim._tau(acceleration, device["tau_rated_h"], device["seal_h"])
     other = {**device, "ambient_C": planned["Ambient_C"], "voltage_ratio": ratio[0], "ripple_ratio": ratio[1],
              "core_C": core, "ambient2_C": planned["Ambient_C"], "voltage2_ratio": ratio[0], "ripple2_ratio": ratio[1],
-             "core2_C": core, "tau_h": tau_rated / acceleration, "tau2_h": tau_rated / acceleration}
+             "core2_C": core, "tau_h": tau, "tau2_h": tau}
     truth = sim._state(other, estimate["Hours"].to_numpy())
     assert estimate["Hours"].iloc[-1] > hours[-1]  # milder conditions: the same aging takes longer
     for signal in SIGNALS:
@@ -169,8 +184,8 @@ def test_core_heating_at_rated_ripple_is_a_series_setting_with_a_5_k_default():
     values = condition_values(readings)
     assert np.allclose(core_temperature(values), 80 + 5 * 0.25)
     assert np.allclose(core_temperature(values, 12.0), 80 + 12 * 0.25)
-    cooler, hotter = aging_rates(readings)[0][:, 3], aging_rates(readings, {HEATING_KEY: 12.0})[0][:, 3]
-    assert np.allclose(hotter / cooler, arrhenius.acceleration(83.0, 0.88, 81.25))
+    cooler, hotter = aging_rates(readings)[0][:, 6], aging_rates(readings, {HEATING_KEY: 12.0})[0][:, 6]
+    assert np.allclose(hotter / cooler, _rule(83.0, 81.25, 0.8, 0.8))
     # A recorded core temperature is used as it is, whatever the setting.
     recorded = readings.assign(Core_C=90.0)
     assert np.allclose(aging_rates(recorded)[0], aging_rates(recorded, {HEATING_KEY: 12.0})[0])
@@ -189,9 +204,8 @@ def test_planned_ripple_change_moves_the_core_by_the_series_heating():
     changed = conditions.with_planned(pd.DataFrame([recorded.to_dict()]).assign(Hours=0.0), {"Ripple_A": 2.0},
                                       {HEATING_KEY: 8.0})
     assert np.isclose(changed["Core_C"].iloc[-1], 100 + 8 * 0.75)
-    # The Arrhenius rule uses the same core: 100 -> 103.75 °C at 0.88 eV.
-    assert np.isclose(conditions.aging_rule_factor(recorded, {"Ripple_A": 2.0}),
-                      float(arrhenius.acceleration(100.0, 0.88, 103.75)))
+    # The aging law uses the same core: 100 -> 103.75 °C.
+    assert np.isclose(conditions.aging_rule_factor(recorded, {"Ripple_A": 2.0}), _rule(100.0, 103.75, 0.8, 0.8))
 
 
 def test_planned_ambient_moves_a_recorded_core_when_no_ambient_was_recorded():
@@ -204,7 +218,7 @@ def test_planned_ambient_moves_a_recorded_core_when_no_ambient_was_recorded():
     # With a ripple change too, the core is the planned ambient plus the new heating.
     assert np.isclose(conditions.planned_core(recorded, {"Ambient_C": 97.0, "Ripple_A": 2.0}, {HEATING_KEY: 12.0}),
                       97.0 + 12.0)
-    assert conditions.aging_rule_factor(recorded, {"Ambient_C": 97.0}, {HEATING_KEY: 12.0}) < 0.3
+    assert conditions.aging_rule_factor(recorded, {"Ambient_C": 97.0}, {HEATING_KEY: 12.0}) < 0.4
     readings = pd.DataFrame([recorded.to_dict()] * 3).assign(Hours=[0.0, 500.0, 1000.0])
     changed = conditions.with_planned(readings, {"Ambient_C": 97.0}, {HEATING_KEY: 12.0})
     assert np.isclose(changed["Core_C"].iloc[-1], 100.0) and (changed["Core_C"].iloc[:-1] == 80.0).all()
@@ -227,13 +241,14 @@ def test_planned_conditions_above_the_rating_shorten_life_far_more_steeply():
     recorded = pd.Series({"Ambient_C": 75.0, "Core_C": 78.0, "Voltage_V": 50.0, "Rated_V": 63.0})
     to_95 = conditions.aging_rule_factor(recorded, {"Ambient_C": 95.0})
     to_125 = conditions.aging_rule_factor(recorded, {"Ambient_C": 125.0})
-    assert np.isclose(to_95, float(arrhenius.acceleration(78.0, 0.88, 98.0)))  # below the rating: Arrhenius alone
+    v = 50.0 / 63.0
+    assert np.isclose(to_95, _rule(78.0, 98.0, v, v))  # below the rating: Arrhenius alone
     # A 125 °C ambient is 20 °C above the 105 °C rating, outside the specification: a further 2 ** (20 / 3) = 102
-    # times shorter than Arrhenius alone.
-    assert np.isclose(to_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)) / 2 ** (20 / 3))
+    # times faster than Arrhenius alone.
+    assert np.isclose(to_125, _rule(78.0, 128.0, v, v, extra_after=2 ** (20 / 3)))
     # A 125 °C-rated part in that 125 °C ambient is within its rating: the Arrhenius law alone.
     rated_125 = conditions.aging_rule_factor(recorded, {"Ambient_C": 125.0, "Rated_Temp_C": 125.0})
-    assert np.isclose(rated_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)))
+    assert np.isclose(rated_125, _rule(78.0, 128.0, v, v))
 
 
 def test_an_ambient_above_the_rating_is_flagged_as_outside_the_datasheet():

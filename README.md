@@ -36,16 +36,26 @@ each with a "recorded" flag. The latest conditions are taken to continue, so
 the page can show remaining life under planned conditions ("Try different
 operating conditions from now on").
 
-Temperature is handled in the background, with no settings to fill in. Each
-capacitor has a **rated temperature**, the datasheet's upper category
-temperature (an optional `Rated_Temp_C` column or the "Rated temperature" box;
-105 °C when not given). A datasheet's "105 °C, 5,000 h" is the temperature of
-the air around the capacitor, so the rule is judged by the ambient:
+Aging follows the datasheet life formulas capacitor makers publish, worked out
+in the background with no settings to fill in. Each capacitor can carry its
+datasheet **rated temperature** and **rated life** (optional `Rated_Temp_C` and
+`Rated_Life_h` columns, or the boxes on the page): "105 °C, 5,000 h" means at
+least 5,000 h in 105 °C air at rated voltage and rated ripple current.
 
+- **Rated life:** it anchors how fast the capacitor should age before its own
+  drift shows it. A part rated for twice the hours ages half as fast, and the
+  hours count at the part's own rated temperature (3,000 h at 125 °C is far more
+  than 3,000 h at 105 °C). Without it the model infers the series from the drift
+  alone, and early predictions are wider.
 - **Ambient at or below the rated temperature:** wear-out follows the Arrhenius
-  law on the core temperature (activation energy 0.88 eV: about 2× per 10 °C
-  near 105 °C and 2.7× near 40 °C), times the cube of applied over rated
-  voltage. Gas generation follows leakage current's own Arrhenius law (0.30 eV).
+  law on the core temperature with activation energy 0.72 eV, which is the
+  datasheets' "life doubles every 10 °C cooler" across 40–105 °C, times
+  (V_rated/V)² for voltage below the rating (about 1.4× at 85% of the rating).
+  Gas generation follows leakage current's own Arrhenius law (0.30 eV).
+- **Seal aging:** electrolyte also escapes slowly through the rubber seal
+  whatever the temperature, so however cool and lightly loaded, no capacitor is
+  predicted to last much beyond 15–20 years (Chemi-Con caps its own life
+  estimates at 15 years).
 - **Ambient above the rated temperature:** the capacitor is outside its
   specification, and aging speeds up a further 2× for every 3 °C of ambient over
   the rating, worked out per degree (about 1.26× per °C: 3.2× at 110 °C, 10× at
@@ -66,24 +76,30 @@ outside the training range.
 The network was trained with parameters and conditions hidden at random, and
 each parameter carries a "measured" flag, so one model predicts from any
 combination. The 80% range is calibrated separately for each of the 63
-parameter combinations, on capacitors scored both with and without conditions,
+parameter combinations, on capacitors scored with all conditions, with
+temperature and voltage but no rated life, and with no conditions,
 so it widens when fewer parameters are available, and the page reports the test
 accuracy for the combination in use.
 
 The network was trained on 57,600 capacitors from a physics-inspired simulator
 (`caplife/six_sim.py`, ambient 40–105 °C): wear-out (electrolyte loss) follows the
 Arrhenius equation, AF = exp(Eₐ/k_B · (1/T_ref − 1/T)) with T in kelvin and
-T_ref = 105 °C, times the cube of applied over rated voltage, and lowers
-capacitance and raises ESR and leakage. The simulated capacitors are 105 °C
-parts run at ambients up to 105 °C, so the above-rating speed-up never applies
-to them; the simulator and the network's aging clock use the same law, so the
-network needed no retraining for it. Ripple current heats the core (less at
+T_ref = 105 °C, times (V/V_rated)², and lowers capacitance and raises ESR and
+leakage. Each simulated capacitor belongs to a series with a datasheet rated
+life between 1,000 and 15,000 h, and is anchored on it: at the rated
+temperature, rated voltage and rated ripple current about 9 in 10 outlast the
+rated life (the datasheet endurance test) and the typical one lasts about 1.5
+times as long. Seal aging comes on top, so cool, lightly loaded capacitors wear
+out in roughly 12–24 years rather than the centuries the temperature law alone
+would give. The simulated capacitors are 105 °C parts run at ambients up to
+105 °C, so the above-rating speed-up never applies to them; the simulator and
+the network's aging clock use the same law. Ripple current heats the core (less at
 higher operating frequencies); half of the capacitors change operating conditions
 part-way through life; leakage current, which rises with temperature by its own
 Arrhenius law (reference 25 °C), generates hydrogen by Faraday's law, and retained
 hydrogen raises internal pressure and bulges the case. End of life is the first
-parameter to reach its limit; about 13% of capacitors end by gas (case expansion,
-H₂ or pressure), the rest by wear-out.
+parameter to reach its limit; a few percent of capacitors end by gas (case
+expansion, H₂ or pressure), mostly hot or high-leakage ones, the rest by wear-out.
 
 Because the two mechanisms respond differently to temperature, the network has
 two parts. One reads the readings on the wear-out aging clock (operating hours

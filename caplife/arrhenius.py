@@ -9,15 +9,20 @@ so a process with activation energy Ea runs AF times faster at T than at T_ref. 
 their own activation energies are used:
 
 - **Wear-out** (electrolyte loss and the oxide degradation that comes with it): it lowers capacitance
-  and raises ESR and leakage current. Reference: the rated temperature (105 °C) at rated voltage, where
-  the aging rate is 1. The rate also grows with the cube of applied over rated voltage. The default
-  Ea = 0.88 eV gives the familiar "2x per 10 °C" at 105 °C; at lower temperatures the same Ea speeds
-  aging up more per 10 °C (about 2.4x at 60 °C), as Arrhenius requires.
+  and raises ESR and leakage current. Reference: a 105 °C core at rated voltage, where a capacitor rated for
+  4,000 h ages at rate 1. The default Ea = 0.72 eV gives the manufacturers' "life doubles every 10 °C cooler"
+  rule across 40-105 °C (1.8x per 10 °C near 100 °C, 2.2x near 50 °C).
+  Applied voltage below the rating lengthens life by (V_rated / V)^2 (a datasheet-style voltage factor:
+  about 1.4x at 85% of the rated voltage, 2.8x at 60%), and a capacitor rated for more hours ages
+  proportionally slower (rate times 4,000 h over its rated life).
+  The seal ages too, whatever the temperature: electrolyte escapes through the rubber bung at a slow rate of its
+  own, so no capacitor lasts beyond roughly 15-20 years (Chemi-Con limits life estimates to 15 years). The
+  wear-out rate therefore never falls below ``SEAL_RATE``.
 - **Leakage current** at the operating temperature, which drives gas (H2) generation, and through it
   internal pressure and case expansion. Reference: 25 °C, where leakage is measured.
 
-The app uses the default activation energies in the background (0.88 eV matches the datasheets' "life doubles every
-10 °C cooler" rule); the simulated training capacitors carry their own.
+The app uses the default activation energies in the background; the simulated training capacitors carry their
+own.
 
 **Above the rated temperature** (the ambient a datasheet rates the capacitor for, usually 105 °C, given per
 capacitor in the data) no datasheet life applies: the part is outside its specification, and the seal, the
@@ -37,10 +42,10 @@ WEAR_REFERENCE_C = 105.0  # wear-out aging rate 1 at this core temperature and r
 DEFAULT_RATED_TEMP_C = 105.0  # a datasheet's rated (upper category) temperature: the ambient of its life test
 LEAKAGE_REFERENCE_C = 25.0  # leakage current is measured at 25 °C
 
-DEFAULT_EA_WEAR_EV = 0.88
+DEFAULT_EA_WEAR_EV = 0.72  # doubles life per 10 °C cooler across 40-105 °C, as datasheets state
 DEFAULT_EA_LEAKAGE_EV = 0.30
-# Ranges the simulated training capacitors cover; users can enter values inside them.
-EA_WEAR_RANGE_EV = (0.6, 1.1)
+# Ranges the simulated training capacitors cover.
+EA_WEAR_RANGE_EV = (0.6, 0.85)
 EA_LEAKAGE_RANGE_EV = (0.2, 0.45)
 # Keys under which a capacitor's activation energies travel with its end-of-life limits.
 EA_WEAR_KEY = "ea_wear_ev"
@@ -50,6 +55,15 @@ ACTIVATION_RANGES = {EA_WEAR_KEY: EA_WEAR_RANGE_EV, EA_LEAKAGE_KEY: EA_LEAKAGE_R
 ACTIVATION_LABELS = {EA_WEAR_KEY: "Activation energy, wear-out", EA_LEAKAGE_KEY: "Activation energy, leakage current"}
 # With the ambient above the rated temperature wear-out speeds up by a further 2x per this many °C of ambient.
 ABOVE_RATING_DOUBLING_K = 3.0  # a further 2x per 3 °C over the rating: about 1.26x per °C
+# Applied voltage below the rating: life times (V_rated / V) ** VOLTAGE_EXPONENT.
+VOLTAGE_EXPONENT = 2.0
+# Datasheet rated life (h at the rated temperature, rated voltage and rated ripple). The wear-out clock runs in hours
+# of a 4,000 h capacitor; a capacitor rated for more hours ages proportionally slower. Unknown: 4,000 h.
+REFERENCE_LIFE_H = 4000.0
+DEFAULT_RATED_LIFE_H = REFERENCE_LIFE_H
+# Seal aging: the lowest wear-out rate at any temperature, in the same units (a 4,000 h capacitor at a 105 °C core
+# ages 1 h per hour). With it, a capacitor kept cool and lightly loaded lasts about 15-20 years.
+SEAL_RATE = 0.048
 
 
 def acceleration(temperature_c, ea_ev, reference_c):
@@ -71,10 +85,28 @@ def wear_acceleration(core_c, ea_ev=DEFAULT_EA_WEAR_EV, ambient_c=np.nan, rated_
     return acceleration(core_c, ea_ev, WEAR_REFERENCE_C) * above_rating(ambient_c, rated_temp_c)
 
 
-def wear_rate(core_c, voltage_ratio, ea_ev=DEFAULT_EA_WEAR_EV, ambient_c=np.nan, rated_temp_c=DEFAULT_RATED_TEMP_C):
-    """Wear-out aging rate relative to a 105 °C core at rated voltage: the wear-out acceleration times
-    (V / V_rated)^3."""
-    return wear_acceleration(core_c, ea_ev, ambient_c, rated_temp_c) * np.asarray(voltage_ratio, dtype=float) ** 3
+def voltage_factor(voltage_ratio):
+    """Wear-out speed at applied over rated voltage ``voltage_ratio``: (V / V_rated) ** VOLTAGE_EXPONENT."""
+    return np.asarray(voltage_ratio, dtype=float) ** VOLTAGE_EXPONENT
+
+
+def life_factor(rated_life_h=np.nan, rated_temp_c=DEFAULT_RATED_TEMP_C, ea_ev=DEFAULT_EA_WEAR_EV):
+    """Wear-out speed of a capacitor rated for ``rated_life_h`` at ``rated_temp_c`` relative to one rated for
+    4,000 h at 105 °C (1 when the rated life is unknown). A datasheet states the life at the rated temperature, so a
+    125 °C part's hours count as that many times the Arrhenius factor from 125 °C down to 105 °C."""
+    life = np.asarray(rated_life_h, dtype=float)
+    known = np.isfinite(life) & (life > 0)
+    rated = np.nan_to_num(np.asarray(rated_temp_c, dtype=float), nan=DEFAULT_RATED_TEMP_C)
+    at_105 = np.where(known, life, DEFAULT_RATED_LIFE_H) * acceleration(rated, ea_ev, WEAR_REFERENCE_C)
+    return np.where(known, REFERENCE_LIFE_H / at_105, 1.0)
+
+
+def wear_rate(core_c, voltage_ratio, ea_ev=DEFAULT_EA_WEAR_EV, ambient_c=np.nan, rated_temp_c=DEFAULT_RATED_TEMP_C,
+              rated_life_h=np.nan):
+    """Wear-out aging rate, in hours of a 4,000 h capacitor at a 105 °C core and rated voltage per hour: the
+    wear-out acceleration times the voltage factor, scaled by the rated life, plus the seal's own aging."""
+    return (wear_acceleration(core_c, ea_ev, ambient_c, rated_temp_c) * voltage_factor(voltage_ratio)
+            * life_factor(rated_life_h, rated_temp_c, ea_ev) + SEAL_RATE)
 
 
 def leakage_factor(core_c, ea_ev=DEFAULT_EA_LEAKAGE_EV):

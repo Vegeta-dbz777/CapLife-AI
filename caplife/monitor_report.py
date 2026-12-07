@@ -26,7 +26,7 @@ UNITS = {"Capacitance_uF": "µF", "ESR_ohm": "Ω", "Leakage_uA": "µA", "Case_Ex
 CONDITION_NAMES = {"Ambient_C": "Ambient temperature (°C)", "Core_C": "Core temperature (°C)",
                    "Voltage_V": "Applied voltage (V)", "Rated_V": "Rated voltage (V)", "Ripple_A": "Ripple current (A)",
                    "Rated_Ripple_A": "Rated ripple current (A)", "Ripple_Hz": "Operating frequency (Hz)",
-                   "Rated_Temp_C": "Rated temperature (°C)"}
+                   "Rated_Temp_C": "Rated temperature (°C)", "Rated_Life_h": "Rated life (h)"}
 # As the limit boxes on the page show them: ESR and leakage as a rise in percent.
 LIMIT_NAMES = {"capacitance_loss_pct": "Capacitance loss (%)", "esr_ratio": "ESR rise (%)",
                "leakage_ratio": "Leakage current rise (%)", "expansion_um": "Case expansion (µm)",

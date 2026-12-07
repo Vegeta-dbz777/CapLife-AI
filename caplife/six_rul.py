@@ -9,8 +9,9 @@ Temperature and voltage act through the Arrhenius equation by construction
 (``caplife.arrhenius``), separately for the two ways life ends:
 
 - **Wear-out** (capacitance, ESR, leakage reaching a limit) runs on an aging clock: each hour at the
-  recorded core temperature and voltage counts as the wear-out aging rate (Arrhenius relative to the
-  105 °C rating with the series' wear-out activation energy, times the cube of applied over rated voltage).
+  recorded core temperature and voltage counts as the wear-out aging rate (Arrhenius relative to a 105 °C
+  core with the series' wear-out activation energy, times the square of applied over rated voltage, times
+  4,000 h over the datasheet rated life when given, plus the seal's own aging).
 - **Gas** (hydrogen, internal pressure, case expansion reaching a limit) runs on a gas clock: each hour
   counts as the leakage current's Arrhenius factor (relative to 25 °C, with its own activation energy)
   times the voltage ratio.
@@ -80,19 +81,20 @@ CONDITION_LABELS = {"core_temperature": "Core temperature", "ambient_temperature
 # The ranges the simulated training capacitors cover, in the units shown to users.
 CONDITION_TRAINING_RANGES = {"core_temperature": (40.0, 125.0), "ambient_temperature": (40.0, 105.0),
                              "voltage_ratio": (0.5, 1.0), "ripple_ratio": (0.2, 1.3), "frequency": (100.0, 100_000.0)}
-# The networks read the conditions as two groups, each recorded or not: temperature (core, or ambient plus
-# ripple heating) and voltage (applied over rated).
-CONDITION_GROUPS = ("temperature", "voltage")
+# The networks read the conditions as three groups, each recorded or not: temperature (core, or ambient plus
+# ripple heating), voltage (applied over rated) and the datasheet rated life.
+CONDITION_GROUPS = ("temperature", "voltage", "rated_life")
+RATED_LIFE_TRAINING_RANGE = (1000.0, 15000.0)
 STEP_FEATURES = ("log_equivalent_age", "log_equivalent_gap", *(f"{signal}_used" for signal in SIGNALS),
                  *(f"{signal}_measured" for signal in SIGNALS), *(f"{signal}_limit" for signal in SIGNALS),
                  "log_gas_clock_age", "log_gas_clock_gap", "gas_to_aging_rate", "temperature_recorded",
-                 "voltage_recorded", "padding")
+                 "voltage_recorded", "rated_life_recorded", "padding")
 N = len(SIGNALS)
 K = len(CONDITION_GROUPS)
 USED, MEASURED, LIMIT = slice(2, 2 + N), slice(2 + N, 2 + 2 * N), slice(2 + 2 * N, 2 + 3 * N)
 GAS, COND_KNOWN = 4 + 3 * N, slice(5 + 3 * N, 5 + 3 * N + K)
-# Columns that depend on which condition groups are used: age and gap on both clocks, gas ratio, the two flags.
-VARYING = np.array([0, 1, 2 + 3 * N, 3 + 3 * N, GAS, 5 + 3 * N, 6 + 3 * N])
+# Columns that depend on which condition groups are used: age and gap on both clocks, gas ratio, the group flags.
+VARYING = np.array([0, 1, 2 + 3 * N, 3 + 3 * N, GAS, *range(5 + 3 * N, 5 + 3 * N + K)])
 # The two ways life ends, each with its own clock: wear-out (aging clock) and gas (gas clock).
 MECHANISMS = ("wear-out", "gas")
 WEAR_SIGNALS = ("Capacitance_uF", "ESR_ohm", "Leakage_uA")
@@ -102,9 +104,15 @@ GAS_SIGNALS = ("Case_Expansion_um", "H2_Generated_mL_STP", "Pressure_Abs_kPa")
 # its remaining life only through the Arrhenius aging rate.
 GAS_CLOCK_COLUMNS = (2 + 3 * N, 3 + 3 * N, GAS)
 WEAR_COLUMNS = np.array([i for i in range(len(STEP_FEATURES)) if i not in GAS_CLOCK_COLUMNS])
-# Condition variants: index 2 * temperature + voltage (0: neither used, 3: both).
-VARIANTS = 4
+# Condition variants: index 4 * temperature + 2 * voltage + rated life (0: none used, 7: all).
+VARIANTS = 2 ** K
 ALL_RECORDED = VARIANTS - 1
+NO_RATED_LIFE = ALL_RECORDED - 1  # temperature and voltage, without the rated life
+
+
+def uses(variant, group: int):
+    """Whether condition variant(s) ``variant`` use condition group ``group`` (index in CONDITION_GROUPS)."""
+    return (np.asarray(variant) >> (K - 1 - group)) & 1
 # The trend forecast gives each indicator at 10%, 20%, ..., 100% of the remaining life.
 HORIZON_POINTS = 10
 HORIZON_FRACTIONS = np.arange(1, HORIZON_POINTS + 1) / HORIZON_POINTS
@@ -290,32 +298,42 @@ def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.
     """Rates of both clocks and the gas-to-aging input at every reading, for each condition variant.
 
     Returns ``rates`` (wear-out aging clock), ``gas`` and ``gas_rates`` (gas clock), each (readings, VARIANTS).
-    Variant ``2 * t + v`` uses the temperature when ``t`` and the voltage when ``v`` (and when they were
-    recorded); a group left out counts as factor 1. The gas clock runs at the leakage current's Arrhenius
-    factor (its own activation energy, relative to 25 °C) times the voltage ratio. ``gas`` is log10 of the gas
-    clock over the aging clock, centred on 2; 0 without temperature.
+    Variant ``4 * t + 2 * v + r`` uses the temperature when ``t``, the voltage when ``v`` and the rated life when
+    ``r`` (and when they were recorded); a group left out counts as factor 1 (105 °C core, rated voltage, a
+    4,000 h rated life). The aging clock adds the seal's own aging (``arrhenius.SEAL_RATE``). The gas clock runs at
+    the leakage current's Arrhenius factor (its own activation energy, relative to 25 °C) times the voltage ratio.
+    ``gas`` is log10 of the gas clock over the aging clock, centred on 2; 0 without temperature.
     """
     limits = full_limits(limits)
     values = condition_values(readings)
     core = core_temperature(values, limits[HEATING_KEY])
     ratio = values["voltage_ratio"].to_numpy(dtype=float)
     t_known, v_known = np.isfinite(core), np.isfinite(ratio)
+    ambient, rated_temp = rating_inputs(readings, limits)
     heat = np.where(t_known, arrhenius.wear_acceleration(np.nan_to_num(core, nan=arrhenius.WEAR_REFERENCE_C),
-                                                         limits[arrhenius.EA_WEAR_KEY],
-                                                         *rating_inputs(readings, limits)), 1.0)
+                                                         limits[arrhenius.EA_WEAR_KEY], ambient, rated_temp), 1.0)
     leak = np.where(t_known, arrhenius.leakage_factor(np.nan_to_num(core, nan=25.0), limits[arrhenius.EA_LEAKAGE_KEY]), 1.0)
     volt = np.where(v_known, np.nan_to_num(ratio, nan=1.0), 1.0)
+    life = arrhenius.life_factor(rated_life(readings), rated_temp, limits[arrhenius.EA_WEAR_KEY])
     rates, gas = np.ones((len(readings), VARIANTS)), np.zeros((len(readings), VARIANTS))
     gas_rates = np.ones((len(readings), VARIANTS))
     for variant in range(VARIANTS):
-        use_t, use_v = bool(variant // 2), bool(variant % 2)
+        use_t, use_v, use_r = (bool(uses(variant, group)) for group in range(K))
         h = np.where(use_t, heat, 1.0)
         v = np.where(use_v, volt, 1.0)
-        rates[:, variant] = h * v ** 3
+        rates[:, variant] = h * arrhenius.voltage_factor(v) * np.where(use_r, life, 1.0) + arrhenius.SEAL_RATE
         gas_rates[:, variant] = np.where(use_t, leak, 1.0) * v
         if use_t:
             gas[:, variant] = np.where(t_known, np.log10(gas_rates[:, variant] / rates[:, variant]) - 2.0, 0.0)
     return rates, gas, gas_rates
+
+
+def rated_life(readings: pd.DataFrame) -> np.ndarray:
+    """The datasheet rated life (h) at every reading: the file's ``Rated_Life_h``, carried both ways (NaN if none)."""
+    if "Rated_Life_h" not in readings:
+        return np.full(len(readings), np.nan)
+    life = pd.to_numeric(readings["Rated_Life_h"], errors="coerce")
+    return life.where(life > 0).ffill().bfill().to_numpy(dtype=float)
 
 
 def available_variant(readings: pd.DataFrame) -> int:
@@ -323,7 +341,8 @@ def available_variant(readings: pd.DataFrame) -> int:
     values = condition_values(readings)
     t_known = bool(np.isfinite(core_temperature(values)).all())
     v_known = bool(values["voltage_ratio"].notna().all())
-    return 2 * t_known + v_known
+    r_known = bool(np.isfinite(rated_life(readings)).all())
+    return 4 * t_known + 2 * v_known + r_known
 
 
 def remaining_dose(hours: np.ndarray, rates: np.ndarray, ages: np.ndarray, end: float) -> np.ndarray:
@@ -393,8 +412,8 @@ def _varying_steps(readings: pd.DataFrame, rates: np.ndarray, gas: np.ndarray, g
             out[:, variant, column] = np.log1p(np.cumsum(gap) / 1000)
             out[:, variant, column + 1] = np.log1p(gap / 1000)
         out[:, variant, 4] = gas[:, used]
-        out[:, variant, 5] = float(used // 2)
-        out[:, variant, 6] = float(used % 2)
+        for group in range(K):
+            out[:, variant, 5 + group] = float(uses(used, group))
     return out
 
 
@@ -433,9 +452,9 @@ def current_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[n
 
 
 def variant_of(keep_conditions: np.ndarray) -> np.ndarray:
-    """Variant index for (n, K) booleans saying which condition groups (temperature, voltage) to use."""
-    keep_conditions = np.asarray(keep_conditions, dtype=bool)
-    return 2 * keep_conditions[:, 0].astype(int) + keep_conditions[:, 1].astype(int)
+    """Variant index for (n, K) booleans saying which condition groups (temperature, voltage, rated life) to use."""
+    keep_conditions = np.asarray(keep_conditions, dtype=int)
+    return sum(keep_conditions[:, group] << (K - 1 - group) for group in range(K))
 
 
 def hide_indicators(x: np.ndarray, keep: np.ndarray, keep_conditions: np.ndarray | None = None,
@@ -586,7 +605,9 @@ def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_shar
         remaining = meta["eol_h"] - ages
         (wear_end, wear_reached), (gas_end, gas_reached) = mechanism_ends(hours, truth, limits)
         parts["x"].append(x)
-        parts["varying"].append(varying)
+        # Half precision: log ages (resolution 0.4% at the oldest), the gas ratio and 0/1 flags need no more, and
+        # the condition variants of every window are the largest training array.
+        parts["varying"].append(varying.astype(np.float16))
         parts["y"].append(np.log(remaining + RUL_OFFSET_H))
         parts["y_wear"].append(np.log(remaining_dose(reading_hours, rates, ages, wear_end) + RUL_OFFSET_H))
         parts["y_gas"].append(np.log(remaining_dose(reading_hours, gas_rates, ages, gas_end) + RUL_OFFSET_H))
@@ -599,14 +620,26 @@ def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_shar
 
     measurements, meta = simulate_fleet(n, seed, prefix=prefix, vary_limits=vary_limits, on_truth=collect,
                                         near_end_share=near_end_share)
-    return {"measurements": measurements, "meta": meta, "x": np.concatenate(parts["x"]),
-            "varying": np.concatenate(parts["varying"]).astype(np.float32),
-            "y": np.concatenate(parts["y"]).astype(np.float32),
-            "y_wear": np.concatenate(parts["y_wear"]).astype(np.float32),
-            "y_gas": np.concatenate(parts["y_gas"]).astype(np.float32),
-            "reached": np.concatenate(parts["reached"]),
-            "rate": np.concatenate(parts["rate"]), "gas_rate": np.concatenate(parts["gas_rate"]),
-            "path": np.concatenate(parts["path"]).astype(np.float32), "devices": np.asarray(parts["devices"])}
+    # One array at a time, each list freed as soon as it is joined, so the large ones (the condition variants of
+    # every window) never exist in more than two copies.
+    out = {"measurements": measurements, "meta": meta, "devices": np.asarray(parts.pop("devices"))}
+    floats = ("x", "y", "y_wear", "y_gas", "path")
+    for key in ("varying", "x", "y", "y_wear", "y_gas", "reached", "rate", "gas_rate", "path"):
+        pieces = parts.pop(key)
+        out[key] = np.concatenate([piece.astype(np.float32, copy=False) for piece in pieces]
+                                  if key in floats else pieces)
+        del pieces
+    _release_memory()
+    return out
+
+
+def _release_memory() -> None:
+    """Hand memory freed by the many per-capacitor arrays back to the system (glibc keeps it otherwise)."""
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
 
 
 def _inputs(data: dict, keep: np.ndarray, keep_conditions: np.ndarray | None):
@@ -840,7 +873,7 @@ def train(output: Path, seed: int = 7, epochs: int = 80, hidden: int = HIDDEN) -
         "hidden": hidden,
         "model": f"SixRULNet GRU, hidden {hidden}, quantile outputs (10th, 50th, 90th percentile) for two "
                  "mechanisms: remaining time to the wear-out limits on the aging clock (wear-out Arrhenius, 105 °C "
-                 "reference, cube of the voltage ratio) and to the gas limits on the gas clock (leakage-current "
+                 "reference, square of the voltage ratio, rated life, seal aging) and to the gas limits on the gas clock (leakage-current "
                  "Arrhenius, 25 °C reference, times the voltage ratio); each over its clock rate, whichever comes "
                  "first; trained with randomly hidden indicators and operating conditions, random end-of-life "
                  "limits and activation energies",
@@ -886,20 +919,24 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
     # the nearest parameter is to its limit (below 80%, 80-95%, within 5%), over every calibration reading with
     # each capacitor counting equally (see _conformal_by_capacitor).
     cal = data["calibration"]
-    # Each capacitor is scored with all operating conditions recorded and again with none, and each case has
-    # its own calibration (Mondrian by conditions): with a recorded temperature, time runs in equivalent aging
-    # hours and the errors differ from those in real hours.
+    # Each capacitor is scored with all operating conditions recorded, with temperature and voltage but no rated
+    # life, and with none, and each case has its own calibration (Mondrian by conditions): with a recorded
+    # temperature, time runs in equivalent aging hours and the errors differ from those in real hours.
     adjustments, mid_adjustments, near_adjustments = {}, {}, {}
     bare_adjustments, bare_mid_adjustments, bare_near_adjustments = {}, {}, {}
-    by_subset, custom_by_subset, bare_by_subset = {}, {}, {}
+    lifeless_adjustments, lifeless_mid_adjustments, lifeless_near_adjustments = {}, {}, {}
+    by_subset, custom_by_subset, bare_by_subset, lifeless_by_subset = {}, {}, {}, {}
     n_cal = len(cal["x"])
+    without_life = lambda n: np.tile(np.array([True, True, False]), (n, 1))
     for subset in SUBSETS:
         keep = np.tile(_subset_mask(subset), (n_cal, 1))
         key = subset_key(subset)
         stages = {}
-        for conditions, stores in ((None, (adjustments, mid_adjustments, near_adjustments)),
-                                   (no_conditions(n_cal), (bare_adjustments, bare_mid_adjustments,
-                                                           bare_near_adjustments))):
+        for case, conditions, stores in (
+                ("all", None, (adjustments, mid_adjustments, near_adjustments)),
+                ("none", no_conditions(n_cal), (bare_adjustments, bare_mid_adjustments, bare_near_adjustments)),
+                ("no_life", without_life(n_cal), (lifeless_adjustments, lifeless_mid_adjustments,
+                                                   lifeless_near_adjustments))):
             x_cal, q_cal = _real_quantiles(net, cal, keep, conditions)
             y_cal = cal["y"]
             scores = np.maximum(q_cal[:, 0] - y_cal, y_cal - q_cal[:, 2])
@@ -913,14 +950,14 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
                                else mid_adjustment)
             for store, value in zip(stores, (adjustment, mid_adjustment, near_adjustment)):
                 store[key] = round(value, 6)
-            stages[conditions is None] = (adjustment, mid_adjustment, near_adjustment)
-        for name, store, conditions in (("test", by_subset, True), ("test_custom", custom_by_subset, True),
-                                        ("test", bare_by_subset, False)):
+            stages[case] = (adjustment, mid_adjustment, near_adjustment)
+        for name, store, case in (("test", by_subset, "all"), ("test_custom", custom_by_subset, "all"),
+                                  ("test", bare_by_subset, "none"), ("test", lifeless_by_subset, "no_life")):
             test = data[name]
             n_test = len(test["x"])
-            x_test, q = _real_quantiles(net, test, np.tile(_subset_mask(subset), (n_test, 1)),
-                                        None if conditions else no_conditions(n_test))
-            pad = _stage_pad(x_test, *stages[conditions])
+            conditions = {"all": None, "none": no_conditions(n_test), "no_life": without_life(n_test)}[case]
+            x_test, q = _real_quantiles(net, test, np.tile(_subset_mask(subset), (n_test, 1)), conditions)
+            pad = _stage_pad(x_test, *stages[case])
             store[key] = _metrics(np.exp(test["y"]) - RUL_OFFSET_H, _to_hours(q[:, 0] - pad),
                                   _to_hours(q[:, 1]), _to_hours(q[:, 2] + pad))
 
@@ -957,13 +994,16 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
         **{key: training[key] for key in ("hidden", "model")},
         "conditions": list(CONDITIONS), "condition_groups": list(CONDITION_GROUPS),
         "condition_training_ranges": CONDITION_TRAINING_RANGES,
+        "rated_life_training_range_h": RATED_LIFE_TRAINING_RANGE,
         "temperature_law": {"kind": "Arrhenius", "wear_reference_c": arrhenius.WEAR_REFERENCE_C,
                             "leakage_reference_c": arrhenius.LEAKAGE_REFERENCE_C,
                             "activation_defaults_ev": arrhenius.ACTIVATION_DEFAULTS,
                             "activation_training_ranges_ev": arrhenius.ACTIVATION_RANGES,
-                            "voltage_exponent": 3,
+                            "voltage_exponent": arrhenius.VOLTAGE_EXPONENT,
+                            "reference_rated_life_h": arrhenius.REFERENCE_LIFE_H, "seal_rate": arrhenius.SEAL_RATE,
                             "mechanisms": {"wear-out": {"limits": list(WEAR_SIGNALS),
-                                                        "clock": "wear-out Arrhenius (105 °C reference) x (V/Vr)^3"},
+                                                        "clock": "wear-out Arrhenius (105 °C reference) x (V/Vr)^2 "
+                                                                 "x 4,000 h / rated life, plus seal aging"},
                                            "gas": {"limits": list(GAS_SIGNALS),
                                                    "clock": "leakage-current Arrhenius (25 °C reference) x V/Vr"}}},
         "trajectory_model": training["trajectory_model"],
@@ -980,15 +1020,20 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
         "conformal_adjustment_log_without_conditions_by_subset": bare_adjustments,
         "conformal_adjustment_log_mid_without_conditions_by_subset": bare_mid_adjustments,
         "conformal_adjustment_log_near_limit_without_conditions_by_subset": bare_near_adjustments,
+        "conformal_adjustment_log_without_rated_life_by_subset": lifeless_adjustments,
+        "conformal_adjustment_log_mid_without_rated_life_by_subset": lifeless_mid_adjustments,
+        "conformal_adjustment_log_near_limit_without_rated_life_by_subset": lifeless_near_adjustments,
         "trajectory_conformal_adjustment": np.round(path_adjust, 6).tolist(),
         "fleets": {**(fleets or {}), **fleet_info},
         **{key: training[key] for key in ("training_seed", "best_epoch", "validation_pinball", "trajectory_best_epoch",
                                           "trajectory_validation_pinball", "limit_used_training_range")},
         "test_metrics": {"neural_calibrated": by_subset[full], "trend_baseline": baselines[full],
                          "neural_calibrated_custom_limits": custom_by_subset[full],
-                         "neural_calibrated_without_conditions": bare_by_subset[full]},
+                         "neural_calibrated_without_conditions": bare_by_subset[full],
+                         "neural_calibrated_without_rated_life": lifeless_by_subset[full]},
         "test_metrics_by_subset": by_subset,
         "test_metrics_by_subset_without_conditions": bare_by_subset,
+        "test_metrics_by_subset_without_rated_life": lifeless_by_subset,
         "test_metrics_by_subset_custom_limits": custom_by_subset,
         "trend_baseline_by_subset": baselines,
         "trajectory_test_metrics": path_metrics,
@@ -1023,6 +1068,9 @@ class SixRULModel:
             self.metadata.get(f"conformal_adjustment_log{stage}_without_conditions_by_subset", fallback)
             for stage, fallback in (("", self.adjustments), ("_mid", self.mid_adjustments),
                                     ("_near_limit", self.near_adjustments)))
+        self.lifeless_adjustments = tuple(
+            self.metadata.get(f"conformal_adjustment_log{stage}_without_rated_life_by_subset", fallback)
+            for stage, fallback in zip(("", "_mid", "_near_limit"), self.bare_adjustments))
         self.train_max = np.asarray(self.metadata["limit_used_training_range"]["max"])
 
     def metrics_for(self, measured, with_conditions: bool = True) -> dict:
@@ -1058,8 +1106,11 @@ class SixRULModel:
         variant = available_variant(readings)
         if variant == ALL_RECORDED:
             return recorded
+        lifeless = stage(*self.lifeless_adjustments)
+        if variant == NO_RATED_LIFE:
+            return lifeless
         bare = stage(*self.bare_adjustments)
-        return bare if variant == 0 else np.maximum(recorded, bare)
+        return bare if variant == 0 else np.maximum(np.maximum(recorded, lifeless), bare)
 
     def assess(self, readings: pd.DataFrame, measured: tuple[str, ...] | None = None,
                limits: dict | None = None) -> pd.DataFrame:

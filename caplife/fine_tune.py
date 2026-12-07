@@ -411,6 +411,7 @@ class TrainedModel(SixRULModel):
         self.mid_adjustments, self.mid_limit = self.near_adjustments, self.near_limit
         # The lab's calibration covers its own files, with or without conditions.
         self.bare_adjustments = (self.adjustments, self.mid_adjustments, self.near_adjustments)
+        self.lifeless_adjustments = self.bare_adjustments
 
     def late(self, readings: pd.DataFrame, measured, limits) -> np.ndarray:
         """At every reading from the third: whether it is late in life (some parameter past LATE_STAGE of its limit)."""
@@ -514,7 +515,8 @@ def train(histories: dict, labels: dict, modes: dict, training: list, signals: t
 # --- Saving and loading -------------------------------------------------------------------------
 
 # Bump when the model inputs or the package layout change; older packages then ask to be trained again.
-MODEL_FORMAT = 3  # 2: Arrhenius aging time and activation energies; 3: separate wear-out and gas clocks
+MODEL_FORMAT = 4  # 2: Arrhenius aging time and activation energies; 3: separate wear-out and gas clocks;
+# 4: datasheet-anchored aging (rated life, voltage squared, seal aging)
 
 
 class ModelFormatError(ValueError):
