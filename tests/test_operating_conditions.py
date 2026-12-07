@@ -203,3 +203,14 @@ def test_core_heating_setting_is_used_only_where_it_can_change_a_core_temperatur
     assert not conditions.ripple_heating_used(estimated.drop(columns="Ripple_A"))  # no ripple, nothing to heat
     assert not conditions.ripple_heating_used(estimated.assign(Ripple_A=0.0))
     assert conditions.ripple_heating_used(estimated.drop(columns="Ripple_A"), {"Ripple_A": 1.0})
+
+
+def test_planned_conditions_above_the_rating_shorten_life_twice_as_steeply():
+    recorded = pd.Series({"Ambient_C": 75.0, "Core_C": 78.0, "Voltage_V": 50.0, "Rated_V": 63.0})
+    to_95 = conditions.aging_rule_factor(recorded, {"Ambient_C": 95.0})
+    to_125 = conditions.aging_rule_factor(recorded, {"Ambient_C": 125.0})
+    assert np.isclose(to_95, float(arrhenius.acceleration(78.0, 0.88, 98.0)))  # below the rating: Arrhenius alone
+    # A 128 °C core is 23 °C above the rating: a further 2 ** 2.3 = 4.9 times shorter than Arrhenius alone.
+    assert np.isclose(to_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)) / 2 ** 2.3)
+    message = next(m for level, _, m in conditions.judgements(pd.Series({"Core_C": 128.0})) if level == "error")
+    assert "No datasheet life applies above the rating" in message

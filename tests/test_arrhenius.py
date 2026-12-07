@@ -9,9 +9,23 @@ def test_acceleration_is_the_arrhenius_equation_in_kelvin():
     k = 8.617333262e-5
     assert np.isclose(arrhenius.acceleration(95.0, 0.88, 105.0), np.exp(0.88 / k * (1 / 378.15 - 1 / 368.15)))
     assert np.isclose(arrhenius.acceleration(105.0, 0.88, 105.0), 1.0)
-    # The default Ea reproduces the datasheet "2x per 10 °C" at the 105 °C rating, and more at lower temperatures.
-    assert abs(arrhenius.per_10c(105.0) - 2.0) < 0.01
+    # The default Ea reproduces the datasheet "2x per 10 °C" up to the 105 °C rating, and more at lower temperatures.
+    assert abs(arrhenius.per_10c(95.0) - 2.08) < 0.01
     assert arrhenius.per_10c(60.0) > 2.3 and arrhenius.per_10c(40.0) > arrhenius.per_10c(60.0)
+
+
+def test_wear_out_speeds_up_twice_as_steeply_above_the_rated_temperature():
+    # At or below the 105 °C rating wear-out follows Arrhenius alone.
+    for core in (40.0, 85.0, 105.0):
+        assert np.isclose(arrhenius.wear_acceleration(core), arrhenius.acceleration(core, 0.88, 105.0))
+    # Above it, a further 2x per 10 °C: life halves about every 5 °C.
+    assert np.isclose(arrhenius.above_rating(115.0), 2.0) and np.isclose(arrhenius.above_rating(125.0), 4.0)
+    assert np.isclose(arrhenius.wear_acceleration(125.0), arrhenius.acceleration(125.0, 0.88, 105.0) * 4.0)
+    assert np.isclose(arrhenius.wear_rate(125.0, 0.5), arrhenius.wear_acceleration(125.0) * 0.125)
+    assert abs(arrhenius.per_10c(105.0) - 4.0) < 0.05
+    assert 15 < arrhenius.wear_acceleration(125.0) < 16  # Arrhenius alone: 3.9
+    # Leakage current, and with it gas, keeps its plain Arrhenius law.
+    assert np.isclose(arrhenius.leakage_factor(125.0), arrhenius.acceleration(125.0, 0.30, 25.0))
 
 
 def test_wear_and_leakage_have_their_own_activation_energies():
@@ -23,11 +37,11 @@ def test_wear_and_leakage_have_their_own_activation_energies():
 
 
 def test_aging_rates_use_core_temperature_and_activation_energies():
-    frame = pd.DataFrame({"Hours": [0.0, 100.0, 200.0], "Core_C": [95.0, 95.0, 85.0], "Voltage_V": 40.0, "Rated_V": 50.0})
+    frame = pd.DataFrame({"Hours": [0.0, 100.0, 200.0], "Core_C": [95.0, 115.0, 85.0], "Voltage_V": 40.0, "Rated_V": 50.0})
     rates, gas, gas_rates = aging_rates(frame, {"ea_wear_ev": 0.7, "ea_leakage_ev": 0.4})
     assert np.allclose(rates[:, 0], 1.0)  # neither group used
     assert np.allclose(rates[:, 1], 0.8 ** 3)  # voltage only
-    assert np.allclose(rates[:, 2], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0))
+    assert np.allclose(rates[:, 2], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0) * [1.0, 2.0, 1.0])
     assert np.allclose(rates[:, 3], rates[:, 2] * 0.8 ** 3)
     assert (gas[:, 0] == 0).all() and (gas[:, 2] != 0).all()
     # The gas clock: leakage current's Arrhenius factor (its own activation energy, 25 °C reference) x voltage ratio.

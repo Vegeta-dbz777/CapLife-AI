@@ -279,8 +279,8 @@ def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.
     core = core_temperature(values, limits[HEATING_KEY])
     ratio = values["voltage_ratio"].to_numpy(dtype=float)
     t_known, v_known = np.isfinite(core), np.isfinite(ratio)
-    heat = np.where(t_known, arrhenius.acceleration(np.nan_to_num(core, nan=arrhenius.WEAR_REFERENCE_C),
-                                                    limits[arrhenius.EA_WEAR_KEY], arrhenius.WEAR_REFERENCE_C), 1.0)
+    heat = np.where(t_known, arrhenius.wear_acceleration(np.nan_to_num(core, nan=arrhenius.WEAR_REFERENCE_C),
+                                                         limits[arrhenius.EA_WEAR_KEY]), 1.0)
     leak = np.where(t_known, arrhenius.leakage_factor(np.nan_to_num(core, nan=25.0), limits[arrhenius.EA_LEAKAGE_KEY]), 1.0)
     volt = np.where(v_known, np.nan_to_num(ratio, nan=1.0), 1.0)
     rates, gas = np.ones((len(readings), VARIANTS)), np.zeros((len(readings), VARIANTS))

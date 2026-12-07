@@ -22,8 +22,8 @@ from caplife.file_reader import read_measurement_file
 from caplife.upload_ui import kept_file_uploader, show_notes
 from caplife.real_data import RealDataValidationError, validate_real_measurements
 from caplife.six_rul import (
-    INDICATOR_LABELS, LIMIT_KEYS, MIN_READINGS, SixRULModel, current_limit_used,
-    full_limits, limit_used, subset_key, value_at_fraction,
+    INDICATOR_LABELS, LIMIT_KEYS, MIN_READINGS, SixRULModel, condition_values, core_temperature,
+    current_limit_used, full_limits, limit_used, subset_key, value_at_fraction,
 )
 from caplife import operating_conditions as conditions
 from caplife import arrhenius
@@ -63,7 +63,9 @@ ACTIVATION_HELP = {
     "ea_wear_ev": "Arrhenius activation energy of wear-out (electrolyte loss and the oxide degradation with it), "
                   "which lowers capacitance and raises ESR and leakage. Aging runs exp(Ea/k_B (1/T_ref − 1/T)) "
                   "times faster at core temperature T (kelvin) than at the 105 °C rating. The default 0.88 eV gives "
-                  "the datasheet rule of 2× per 10 °C at 105 °C, and more per 10 °C at lower temperatures.",
+                  "the datasheet rule of 2× per 10 °C at 105 °C, and more per 10 °C at lower temperatures. Above the "
+                  "105 °C rating, where no datasheet life applies, aging speeds up a further 2× per 10 °C (life "
+                  "halves about every 5 °C).",
     "ea_leakage_ev": "Arrhenius activation energy of the leakage current at the operating temperature (relative to "
                      "25 °C). Leakage current makes hydrogen, so this sets how temperature changes the time to the "
                      "H₂, internal pressure and case expansion limits. Default 0.30 eV.",
@@ -1751,6 +1753,15 @@ def render() -> None:
         if bool(last.get("Outside_training_range")):
             beyond = "what the model was trained on" if trained else "the simulated training capacitors"
             say("warning", f"Some readings go beyond {beyond}, so this prediction is an extrapolation.")
+        core_now = float(core_temperature(condition_values(readings), limits[HEATING_KEY])[-1])
+        if np.isfinite(core_now) and core_now > arrhenius.WEAR_REFERENCE_C:
+            say("warning", f"**Core {core_now:.0f} °C is {core_now - arrhenius.WEAR_REFERENCE_C:.0f} °C above the "
+                           f"{arrhenius.WEAR_REFERENCE_C:.0f} °C rating.** No datasheet life applies above the rating: the "
+                           "seal, the electrolyte and gas generation degrade faster there than the Arrhenius law alone "
+                           "predicts. The app therefore ages the capacitor twice as steeply above the rating (life halves "
+                           f"about every 5 °C), here {float(arrhenius.above_rating(core_now)):.1f} times faster than the "
+                           "Arrhenius law alone. Real capacitors run this hot can still fail sooner, often suddenly: "
+                           "treat the remaining life as a best case.")
     health_cards = _health_card_data(readings, assessment, limits)
     _health_cards(health_cards)
 

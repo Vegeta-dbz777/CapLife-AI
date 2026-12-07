@@ -85,9 +85,9 @@ def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = 
     """How much longer remaining life is under planned conditions by the Arrhenius aging law.
 
     Wear-out aging runs at the Arrhenius factor exp(Ea / k_B (1/T_before - 1/T_after)) of the core
-    temperature in kelvin, with the series' wear-out activation energy (``limits``, default 0.88 eV), and
-    with the cube of applied over rated voltage (used only when both are known before and after). None
-    when no temperature is known.
+    temperature in kelvin, with the series' wear-out activation energy (``limits``, default 0.88 eV), times
+    the extra speed-up above the rated temperature (see ``caplife.arrhenius``), and with the cube of applied
+    over rated voltage (used only when both are known before and after). None when no temperature is known.
     """
     after = {**recorded.to_dict(), **{key: value for key, value in planned.items() if value is not None}}
     core_after = planned_core(recorded, planned, limits)
@@ -97,7 +97,8 @@ def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = 
     before_c, after_c = _core_estimate(recorded, heating_k), _core_estimate(after, heating_k)
     if not (np.isfinite(before_c) and np.isfinite(after_c)):
         return None
-    factor = float(arrhenius.acceleration(before_c, full_limits(limits)[arrhenius.EA_WEAR_KEY], after_c))
+    ea = full_limits(limits)[arrhenius.EA_WEAR_KEY]
+    factor = float(arrhenius.wear_acceleration(before_c, ea) / arrhenius.wear_acceleration(after_c, ea))
     ratio = lambda values: values.get("Voltage_V", np.nan) / values.get("Rated_V", np.nan)
     with np.errstate(divide="ignore", invalid="ignore"):
         v_before, v_after = ratio(recorded), ratio(after)
@@ -241,8 +242,9 @@ def judgements(values: pd.Series) -> list[tuple[str, str, str]]:
     if np.isfinite(hot):
         if hot > RATED_TEMP_C:
             notes.append(("error", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is above the {RATED_TEMP_C:.0f} °C rating of "
-                                   "a typical long-life series; by the Arrhenius law (0.88 eV) every 10 °C of extra heat "
-                                   f"cuts wear-out life about {arrhenius.per_10c(hot - 10):.1f}-fold."))
+                                   "a typical long-life series. No datasheet life applies above the rating, so wear-out is "
+                                   "taken to speed up twice as steeply there as by the Arrhenius law: the last 10 °C of heat "
+                                   f"cut wear-out life about {arrhenius.per_10c(hot - 10):.1f}-fold."))
         elif hot > RATED_TEMP_C - 10:
             notes.append(("warning", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is within 10 °C of a {RATED_TEMP_C:.0f} °C "
                                      "rating; by the Arrhenius law (0.88 eV) running 10 °C cooler lengthens wear-out life "
