@@ -265,6 +265,15 @@ def core_temperature(values: pd.DataFrame, heating_k: float = DEFAULT_RIPPLE_HEA
     return np.where(np.isfinite(core), core, estimate)
 
 
+def _ambient_so_far(readings: pd.DataFrame) -> np.ndarray:
+    """Ambient temperature at every reading, carried forward only: unlike the other conditions it is not carried back
+    to earlier readings, since it decides the steep above-rating aging, and an ambient entered for the future (or
+    recorded later) says nothing about what the capacitor ran in before."""
+    if "Ambient_C" not in readings:
+        return np.full(len(readings), np.nan)
+    return pd.to_numeric(readings["Ambient_C"], errors="coerce").ffill().to_numpy(dtype=float)
+
+
 def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Rates of both clocks and the gas-to-aging input at every reading, for each condition variant.
 
@@ -281,7 +290,8 @@ def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.
     t_known, v_known = np.isfinite(core), np.isfinite(ratio)
     heat = np.where(t_known, arrhenius.wear_acceleration(np.nan_to_num(core, nan=arrhenius.WEAR_REFERENCE_C),
                                                          limits[arrhenius.EA_WEAR_KEY],
-                                                         arrhenius.rated_core(limits[HEATING_KEY])), 1.0)
+                                                         arrhenius.rated_core(limits[HEATING_KEY]),
+                                                         _ambient_so_far(readings)), 1.0)
     leak = np.where(t_known, arrhenius.leakage_factor(np.nan_to_num(core, nan=25.0), limits[arrhenius.EA_LEAKAGE_KEY]), 1.0)
     volt = np.where(v_known, np.nan_to_num(ratio, nan=1.0), 1.0)
     rates, gas = np.ones((len(readings), VARIANTS)), np.zeros((len(readings), VARIANTS))

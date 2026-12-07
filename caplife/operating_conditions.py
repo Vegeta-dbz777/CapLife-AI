@@ -28,7 +28,16 @@ PLANNED_INPUTS = (
 
 AMBIENT_ABOVE_RATING = (f"Ambient {{ambient:.0f}} °C is above the {RATED_TEMP_C:.0f} °C rated temperature. A datasheet's "
                         "rated (upper category) temperature is the air around the capacitor, and no datasheet allows "
-                        "running it in hotter air: this is outside the part's specification, not just a shorter life.")
+                        "running it in hotter air: this is outside the part's specification, not just a shorter life. "
+                        "Wear-out is therefore taken to speed up far more steeply there: a further 2× for every "
+                        f"{arrhenius.AMBIENT_ABOVE_RATING_DOUBLING_K:g} °C of ambient above {RATED_TEMP_C:.0f} °C, here "
+                        "{factor:.1f} times faster than the Arrhenius law alone.")
+
+
+def ambient_above_rating(ambient: float) -> str:
+    """The judgement of an ambient temperature above the rating, with the extra wear-out speed-up it brings."""
+    factor = float(arrhenius.above_rating(-np.inf, arrhenius.WEAR_REFERENCE_C, ambient))
+    return AMBIENT_ABOVE_RATING.format(ambient=ambient, factor=factor)
 
 
 def recorded_columns(readings: pd.DataFrame) -> list[str]:
@@ -107,7 +116,9 @@ def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = 
     if not (np.isfinite(before_c) and np.isfinite(after_c)):
         return None
     ea, rated = full_limits(limits)[arrhenius.EA_WEAR_KEY], arrhenius.rated_core(heating_k)
-    factor = float(arrhenius.wear_acceleration(before_c, ea, rated) / arrhenius.wear_acceleration(after_c, ea, rated))
+    ambient = lambda values: float(values.get("Ambient_C", np.nan))
+    factor = float(arrhenius.wear_acceleration(before_c, ea, rated, ambient(recorded))
+                   / arrhenius.wear_acceleration(after_c, ea, rated, ambient(after)))
     ratio = lambda values: values.get("Voltage_V", np.nan) / values.get("Rated_V", np.nan)
     with np.errstate(divide="ignore", invalid="ignore"):
         v_before, v_after = ratio(recorded), ratio(after)
@@ -129,7 +140,8 @@ def _rates(values: pd.DataFrame, use_voltage: bool, limits: dict | None = None) 
     limits = full_limits(limits)
     core = values.apply(_core_estimate, axis=1, heating_k=limits[HEATING_KEY]).to_numpy(dtype=float)
     ratio = (values["Voltage_V"] / values["Rated_V"]).to_numpy(dtype=float) if use_voltage else np.ones(len(values))
-    return (arrhenius.wear_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY], arrhenius.rated_core(limits[HEATING_KEY])),
+    return (arrhenius.wear_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY], arrhenius.rated_core(limits[HEATING_KEY]),
+                                values["Ambient_C"].to_numpy(dtype=float)),
             arrhenius.leakage_factor(core, limits[arrhenius.EA_LEAKAGE_KEY]) * ratio)
 
 
@@ -261,7 +273,7 @@ def judgements(values: pd.Series, limits: dict | None = None) -> list[tuple[str,
     else:
         rated, rule, hot, which = RATED_TEMP_C, f"the {RATED_TEMP_C:.0f} °C rating of a typical long-life series", ambient, "Ambient"
     per_10 = lambda: arrhenius.per_10c(hot - 10, ea, arrhenius.rated_core(heating_k))
-    if np.isfinite(hot):
+    if np.isfinite(hot) and not (which == "Ambient" and hot > RATED_TEMP_C):  # that is judged just below
         if hot > rated:
             notes.append(("error", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is above {rule}. No "
                                    "datasheet life applies above the rating, so wear-out is taken to speed up twice as "
@@ -274,8 +286,8 @@ def judgements(values: pd.Series, limits: dict | None = None) -> list[tuple[str,
         else:
             notes.append(("info", f"{which} {hot:.0f} °C", f"{which} temperature is {hot:.0f} °C, at least 10 °C below "
                                   f"{rule}."))
-    if np.isfinite(core) and np.isfinite(ambient) and ambient > RATED_TEMP_C:
-        notes.append(("error", f"Ambient {ambient:.0f} °C", AMBIENT_ABOVE_RATING.format(ambient=ambient)))
+    if np.isfinite(ambient) and ambient > RATED_TEMP_C:
+        notes.append(("error", f"Ambient {ambient:.0f} °C", ambient_above_rating(ambient)))
     outside = conditions_outside_training(derived.iloc[0])
     if outside:
         notes.append(("warning", "Outside training range", "Outside the conditions the model was trained on, so its prediction is an "

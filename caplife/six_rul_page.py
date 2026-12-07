@@ -66,7 +66,9 @@ ACTIVATION_HELP = {
                   "the datasheet rule of 2× per 10 °C at 105 °C, and more per 10 °C at lower temperatures. Above the "
                   "rating, where no datasheet life applies, aging speeds up a further 2× per 10 °C (life halves about "
                   "every 5 °C). The rating is the 105 °C ambient of the datasheet's life test, run with the rated "
-                  "ripple current, so this starts at a core of 105 °C plus the core heating at rated ripple.",
+                  "ripple current, so this starts at a core of 105 °C plus the core heating at rated ripple. With the "
+                  "ambient itself above 105 °C (outside the specification) aging speeds up a further 2× per 5 °C of "
+                  "ambient instead, whichever is more.",
     "ea_leakage_ev": "Arrhenius activation energy of the leakage current at the operating temperature (relative to "
                      "25 °C). Leakage current makes hydrogen, so this sets how temperature changes the time to the "
                      "H₂, internal pressure and case expansion limits. Default 0.30 eV.",
@@ -1759,15 +1761,18 @@ def render() -> None:
         if bool(last.get("Outside_training_range")):
             beyond = "what the model was trained on" if trained else "the simulated training capacitors"
             say("warning", f"Some readings go beyond {beyond}, so this prediction is an extrapolation.")
-        now = condition_values(readings).iloc[-1]
-        ambient_now = float(now["ambient_temperature"])
-        if np.isfinite(ambient_now) and ambient_now > RATED_TEMP_C:
-            head, rest = conditions.AMBIENT_ABOVE_RATING.format(ambient=ambient_now).split(". ", 1)
-            say("warning", f"**{head}.** {rest} The prediction assumes the capacitor keeps working there, which no "
-                           "manufacturer promises.")
+        ambient_now = float(condition_values(readings)["ambient_temperature"].iloc[-1])
         core_now = float(core_temperature(condition_values(readings), limits[HEATING_KEY])[-1])
         rated = arrhenius.rated_core(limits[HEATING_KEY])
-        if np.isfinite(core_now) and core_now > rated:
+        ambient_rule = np.isfinite(ambient_now) and ambient_now > RATED_TEMP_C
+        if ambient_rule:
+            head, rest = conditions.ambient_above_rating(ambient_now).split(". ", 1)
+            say("warning", f"**{head}.** {rest} The prediction assumes the capacitor keeps working there, which no "
+                           "manufacturer promises, and real capacitors this hot often fail suddenly: treat the "
+                           "remaining life as a best case.")
+        core_rule_larger = (float(arrhenius.above_rating(core_now, rated))
+                            > float(arrhenius.above_rating(-np.inf, rated, ambient_now)))
+        if np.isfinite(core_now) and core_now > rated and (not ambient_rule or core_rule_larger):
             say("warning", f"**Core {core_now:.0f} °C is {core_now - rated:.0f} °C above the {rated:.0f} °C core of the "
                            f"rated-life test** ({RATED_TEMP_C:.0f} °C ambient plus {limits[HEATING_KEY]:g} K of heating at "
                            "the rated ripple current, which flows during the test). No datasheet life applies above the "

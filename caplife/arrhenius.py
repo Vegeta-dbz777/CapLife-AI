@@ -27,6 +27,12 @@ factor of 2 for every 10 °C of core temperature above that rated-test core (``r
 with the default activation energy, life halves about every 5 °C there instead of every 10 °C. This is a
 conservative engineering assumption, not a measured law. (The Arrhenius reference itself stays at a 105 °C core: it
 only sets the unit of the aging clock, which cancels out of remaining life.)
+
+**Ambient above the rating** is outside any datasheet's specification, and it is what users can usually measure
+(the core temperature is hard to reach). So when the ambient itself is above the 105 °C rating, wear-out speeds up
+far more steeply: a further 2x for every 5 °C of ambient above 105 °C (4x at 115 °C, 16x at 125 °C), on top of
+Arrhenius. Whichever of the two extra speed-ups is larger applies, never both. The simulated training capacitors
+run at ambients up to 105 °C, so this rule never changes their data.
 """
 from __future__ import annotations
 
@@ -51,6 +57,8 @@ ACTIVATION_RANGES = {EA_WEAR_KEY: EA_WEAR_RANGE_EV, EA_LEAKAGE_KEY: EA_LEAKAGE_R
 ACTIVATION_LABELS = {EA_WEAR_KEY: "Activation energy, wear-out", EA_LEAKAGE_KEY: "Activation energy, leakage current"}
 # Above the rated-test core temperature wear-out speeds up by a further 2x per this many °C of core temperature.
 ABOVE_RATING_DOUBLING_K = 10.0
+# With the ambient above the rated temperature (outside the specification) it speeds up by 2x per this many °C instead.
+AMBIENT_ABOVE_RATING_DOUBLING_K = 5.0
 
 
 def acceleration(temperature_c, ea_ev, reference_c):
@@ -65,23 +73,26 @@ def rated_core(heating_k: float = 0.0) -> float:
     return RATED_AMBIENT_C + float(heating_k)
 
 
-def above_rating(core_c, rated_core_c=WEAR_REFERENCE_C):
-    """Extra wear-out speed-up above the rated-test core temperature ``rated_core_c`` (see ``rated_core``): 2 per
-    ``ABOVE_RATING_DOUBLING_K`` of core temperature above it (1 at or below it)."""
-    excess = np.maximum(np.asarray(core_c, dtype=float) - rated_core_c, 0.0)
-    return 2.0 ** (excess / ABOVE_RATING_DOUBLING_K)
+def above_rating(core_c, rated_core_c=WEAR_REFERENCE_C, ambient_c=np.nan):
+    """Extra wear-out speed-up above the rating (1 within it), the larger of: 2 per ``ABOVE_RATING_DOUBLING_K`` of core
+    temperature above the rated-test core ``rated_core_c`` (see ``rated_core``), and 2 per
+    ``AMBIENT_ABOVE_RATING_DOUBLING_K`` of ambient temperature above the rated ambient (when the ambient is known)."""
+    core_excess = np.maximum(np.asarray(core_c, dtype=float) - rated_core_c, 0.0)
+    ambient_excess = np.maximum(np.nan_to_num(np.asarray(ambient_c, dtype=float) - RATED_AMBIENT_C, nan=0.0), 0.0)
+    return np.maximum(2.0 ** (core_excess / ABOVE_RATING_DOUBLING_K),
+                      2.0 ** (ambient_excess / AMBIENT_ABOVE_RATING_DOUBLING_K))
 
 
-def wear_acceleration(core_c, ea_ev=DEFAULT_EA_WEAR_EV, rated_core_c=WEAR_REFERENCE_C):
+def wear_acceleration(core_c, ea_ev=DEFAULT_EA_WEAR_EV, rated_core_c=WEAR_REFERENCE_C, ambient_c=np.nan):
     """Wear-out aging speed at the core temperature relative to a 105 °C core: Arrhenius, times the extra speed-up
-    above the rated-test core temperature."""
-    return acceleration(core_c, ea_ev, WEAR_REFERENCE_C) * above_rating(core_c, rated_core_c)
+    above the rating (see ``above_rating``)."""
+    return acceleration(core_c, ea_ev, WEAR_REFERENCE_C) * above_rating(core_c, rated_core_c, ambient_c)
 
 
-def wear_rate(core_c, voltage_ratio, ea_ev=DEFAULT_EA_WEAR_EV, rated_core_c=WEAR_REFERENCE_C):
+def wear_rate(core_c, voltage_ratio, ea_ev=DEFAULT_EA_WEAR_EV, rated_core_c=WEAR_REFERENCE_C, ambient_c=np.nan):
     """Wear-out aging rate relative to a 105 °C core at rated voltage: the wear-out acceleration times
     (V / V_rated)^3."""
-    return wear_acceleration(core_c, ea_ev, rated_core_c) * np.asarray(voltage_ratio, dtype=float) ** 3
+    return wear_acceleration(core_c, ea_ev, rated_core_c, ambient_c) * np.asarray(voltage_ratio, dtype=float) ** 3
 
 
 def leakage_factor(core_c, ea_ev=DEFAULT_EA_LEAKAGE_EV):

@@ -71,8 +71,12 @@ engineering assumption, and the page warns when the core runs above the rating.
 A datasheet's "105 °C, 5,000 h" is the *ambient* of its endurance test, run with the
 rated ripple current flowing, so the rule starts at the core that test reaches:
 105 °C plus the series' core heating at rated ripple (110 °C with the default 5 K).
-The page also warns when the ambient itself is above 105 °C, which is outside any
-datasheet's specification.
+Since the core temperature is hard to measure and the ambient is what most users
+record, an **ambient above 105 °C** (outside any datasheet's specification) gets a far
+steeper rule: a further 2× for every 5 °C of ambient above 105 °C on top of Arrhenius
+(4× at 115 °C, 16× at 125 °C); whichever of the two rules gives more applies. The page
+warns, with the speed-up, whenever the ambient is above the rating. The simulated
+training capacitors run at ambients up to 105 °C, so this rule does not change them.
 The network needed no retraining for it: the simulator and the network's aging
 clock use the same law, and on 400 new simulated capacitors 77% of true lives fell
 inside the 80% range, with a median error of 8.2% (the same as with Arrhenius alone). Ripple current heats the core (less at

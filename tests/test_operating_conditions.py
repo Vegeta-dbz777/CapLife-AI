@@ -230,9 +230,9 @@ def test_planned_conditions_above_the_rating_shorten_life_twice_as_steeply():
     to_95 = conditions.aging_rule_factor(recorded, {"Ambient_C": 95.0})
     to_125 = conditions.aging_rule_factor(recorded, {"Ambient_C": 125.0})
     assert np.isclose(to_95, float(arrhenius.acceleration(78.0, 0.88, 98.0)))  # below the rating: Arrhenius alone
-    # A 128 °C core is 18 °C above the 110 °C core of the rated-life test (105 °C ambient + the default 5 K of
-    # ripple heating): a further 2 ** 1.8 = 3.5 times shorter than Arrhenius alone.
-    assert np.isclose(to_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)) / 2 ** 1.8)
+    # A 125 °C ambient is 20 °C above the 105 °C rating, outside the specification: a further 2 ** (20 / 5) = 16
+    # times shorter than Arrhenius alone (more than the core rule's 2 ** 1.8 for its 128 °C core).
+    assert np.isclose(to_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)) / 16)
     message = next(m for level, _, m in conditions.judgements(pd.Series({"Core_C": 128.0})) if level == "error")
     assert "No datasheet life applies above the rating" in message and "110 °C core of the rated-life test" in message
     # With 12 K of heating the rated-test core is 117 °C: a 112 °C core is close to it but not above.
