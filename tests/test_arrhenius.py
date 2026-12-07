@@ -20,51 +20,67 @@ def test_below_its_rated_temperature_wear_out_follows_arrhenius_alone():
         assert np.isclose(arrhenius.wear_acceleration(core, 0.88, ambient), arrhenius.acceleration(core, 0.88, 105.0))
     assert np.isclose(arrhenius.above_rating(105.0), 1.0) and np.isclose(arrhenius.above_rating(np.nan), 1.0)
     assert np.isclose(arrhenius.above_rating(120.0, 125.0), 1.0)  # a 125 °C part at 120 °C is within its rating
-    # Leakage current, and with it gas, keeps its plain Arrhenius law.
-    assert np.isclose(arrhenius.leakage_factor(125.0), arrhenius.acceleration(125.0, 0.30, 25.0))
+    # Gas generation follows exactly the same law (times the voltage ratio, not its square).
+    for core, ambient in ((40.0, 35.0), (85.0, 80.0), (118.0, 110.0)):
+        assert np.isclose(arrhenius.gas_rate(core, 0.8, 0.8, ambient), arrhenius.wear_acceleration(core, 0.8, ambient) * 0.8)
 
 
-def test_wear_and_leakage_have_their_own_activation_energies():
-    seal = arrhenius.SEAL_RATE
-    assert np.isclose(arrhenius.wear_rate(105.0, 1.0), 1.0 + seal)
-    assert np.isclose(arrhenius.wear_rate(105.0, 0.5), 0.25 + seal)  # square of the voltage ratio
-    assert np.isclose(arrhenius.leakage_factor(25.0), 1.0)
-    # Leakage (0.30 eV) rises less with temperature than wear-out (0.88 eV).
-    assert arrhenius.leakage_factor(95.0) / arrhenius.leakage_factor(85.0) < arrhenius.wear_rate(95.0, 1) / arrhenius.wear_rate(85.0, 1)
+def test_wear_rate_is_strictly_arrhenius_times_voltage_squared():
+    assert np.isclose(arrhenius.wear_rate(105.0, 1.0), 1.0)
+    assert np.isclose(arrhenius.wear_rate(105.0, 0.5), 0.25)  # square of the voltage ratio
+    # Below the rating, any temperature change scales both rates by exactly the Arrhenius factor, however cool.
+    for hot, cool in ((95.0, 85.0), (60.0, 40.0), (40.0, 20.0)):
+        factor = arrhenius.acceleration(hot, 0.72, cool)
+        assert np.isclose(arrhenius.wear_rate(hot, 0.7) / arrhenius.wear_rate(cool, 0.7), factor)
+        assert np.isclose(arrhenius.gas_rate(hot, 0.7) / arrhenius.gas_rate(cool, 0.7), factor)
 
 
-def test_datasheet_rated_life_and_seal_aging():
+def test_datasheet_rated_life_and_life_limit():
     # A capacitor rated for 8,000 h ages half as fast as a 4,000 h one; unknown counts as 4,000 h.
     assert np.isclose(arrhenius.life_factor(8000.0), 0.5) and np.isclose(arrhenius.life_factor(np.nan), 1.0)
     # The rated life is quoted at the rated temperature: 3,000 h at 125 °C is far more than 3,000 h at 105 °C.
     assert np.isclose(arrhenius.life_factor(3000.0, 125.0), 4000.0 / (3000.0 * arrhenius.acceleration(125.0, 0.72, 105.0)))
-    # However cool, the seal keeps aging: life never stretches beyond 1 / SEAL_RATE times the 105 °C value.
-    assert arrhenius.wear_rate(20.0, 0.5) > arrhenius.SEAL_RATE
-    assert arrhenius.wear_rate(105.0, 1.0) / arrhenius.wear_rate(20.0, 0.5) < 1.05 / arrhenius.SEAL_RATE
+    # Both clocks scale with the rated life alike.
+    assert np.isclose(arrhenius.gas_rate(85.0, 0.8, rated_life_h=8000.0), arrhenius.gas_rate(85.0, 0.8) * 0.5)
+    # The age limit: median 15 years, 80% range about 12-18 years.
+    low, mid, high = (h / 8760 for h in arrhenius.LIFE_LIMIT_H)
+    assert np.isclose(mid, 15.0) and 12.0 < low < 13.0 and 17.5 < high < 18.5
+
+
+def test_life_limit_caps_each_percentile_less_the_age():
+    from caplife.six_rul import cap_at_life_limit
+    age = np.array([0.0, 50_000.0, 200_000.0])
+    big = np.full(3, 1e7)
+    low, mid, high = cap_at_life_limit(age, big, big, big)
+    assert np.allclose(mid, np.maximum(arrhenius.LIFE_LIMIT_H[1] - age, 0))
+    assert (low <= mid).all() and (mid <= high).all() and high[-1] == 0.0
+    # Lives well inside the limit are untouched.
+    small = np.full(3, 1000.0)
+    assert np.allclose(cap_at_life_limit(age[:2], small[:2], small[:2], small[:2])[1], 1000.0)
 
 
 def test_aging_rates_use_core_temperature_and_activation_energies():
     frame = pd.DataFrame({"Hours": [0.0, 100.0, 200.0], "Core_C": [95.0, 115.0, 85.0], "Voltage_V": 40.0, "Rated_V": 50.0})
-    rates, gas, gas_rates = aging_rates(frame, {"ea_wear_ev": 0.7, "ea_leakage_ev": 0.4})
-    seal = arrhenius.SEAL_RATE
+    rates, gas, gas_rates = aging_rates(frame, {"ea_wear_ev": 0.7})
     # Variant 4 t + 2 v + r: temperature, voltage, rated life (not recorded here, so r changes nothing).
-    assert np.allclose(rates[:, 0], 1.0 + seal)  # no group used
-    assert np.allclose(rates[:, 2], 0.8 ** 2 + seal)  # voltage only
+    assert np.allclose(rates[:, 0], 1.0)  # no group used
+    assert np.allclose(rates[:, 2], 0.8 ** 2)  # voltage only
     # No ambient or ripple recorded: the ambient is taken as the core, so 115 °C is 10 °C over the 105 °C rating.
     heat = arrhenius.acceleration(frame["Core_C"], 0.7, 105.0) * [1.0, 2 ** (10 / 3), 1.0]
-    assert np.allclose(rates[:, 4], heat + seal)
+    assert np.allclose(rates[:, 4], heat)
     # A 125 °C part is within its rating there.
-    rated = aging_rates(frame.assign(Rated_Temp_C=125.0), {"ea_wear_ev": 0.7, "ea_leakage_ev": 0.4})[0]
-    assert np.allclose(rated[:, 4], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0) + seal)
-    assert np.allclose(rates[:, 6], heat * 0.8 ** 2 + seal)
+    rated = aging_rates(frame.assign(Rated_Temp_C=125.0), {"ea_wear_ev": 0.7})[0]
+    assert np.allclose(rated[:, 4], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0))
+    assert np.allclose(rates[:, 6], heat * 0.8 ** 2)
     assert np.allclose(rates[:, 7], rates[:, 6])
-    # With the rated life recorded, a 10,000 h part ages 4,000 / 10,000 as fast (before the seal's own aging).
-    life = aging_rates(frame.assign(Rated_Life_h=10000.0), {"ea_wear_ev": 0.7, "ea_leakage_ev": 0.4})[0]
-    assert np.allclose(life[:, 7], heat * 0.8 ** 2 * 0.4 + seal) and np.allclose(life[:, 6], rates[:, 6])
-    assert (gas[:, 0] == 0).all() and (gas[:, 4] != 0).all()
-    # The gas clock: leakage current's Arrhenius factor (its own activation energy, 25 °C reference) x voltage ratio.
+    # With the rated life recorded, a 10,000 h part ages 4,000 / 10,000 as fast.
+    life, _, life_gas = aging_rates(frame.assign(Rated_Life_h=10000.0), {"ea_wear_ev": 0.7})
+    assert np.allclose(life[:, 7], heat * 0.8 ** 2 * 0.4) and np.allclose(life[:, 6], rates[:, 6])
+    assert np.allclose(life_gas[:, 7], heat * 0.8 * 0.4)
+    # The gas clock: the same Arrhenius factor x the voltage ratio; gas over aging depends on the voltage alone.
     assert np.allclose(gas_rates[:, 0], 1.0) and np.allclose(gas_rates[:, 2], 0.8)
-    assert np.allclose(gas_rates[:, 6], arrhenius.acceleration(frame["Core_C"], 0.4, 25.0) * 0.8)
+    assert np.allclose(gas_rates[:, 6], heat * 0.8)
+    assert np.allclose(gas[:, 0], 0.0) and np.allclose(gas[:, 6], np.log10(1 / 0.8))
 
 
 def test_remaining_life_is_whichever_mechanism_comes_first_each_on_its_own_clock():
@@ -73,11 +89,10 @@ def test_remaining_life_is_whichever_mechanism_comes_first_each_on_its_own_clock
     q = np.log(np.array([[[8000.0] * 3, [9000.0] * 3]]) + RUL_OFFSET_H)
     real = np.exp(combine_real(q, np.array([4.0]), np.array([3.0]))) - RUL_OFFSET_H
     assert np.allclose(real, 2000.0)
-    # 20 °C cooler at the 0.72 / 0.30 eV defaults: wear-out slows far more, so gas now comes first.
-    slow_wear = 4.0 / float(arrhenius.acceleration(95.0, 0.72, 75.0))
-    slow_gas = 3.0 / float(arrhenius.acceleration(95.0, 0.30, 75.0))
-    real = np.exp(combine_real(q, np.array([slow_wear]), np.array([slow_gas]))) - RUL_OFFSET_H
-    assert np.allclose(real, 9000.0 / slow_gas)
+    # 20 °C cooler: both clocks slow by the same Arrhenius factor, so remaining life grows by exactly that factor.
+    factor = float(arrhenius.acceleration(95.0, 0.72, 75.0))
+    real = np.exp(combine_real(q, np.array([4.0 / factor]), np.array([3.0 / factor]))) - RUL_OFFSET_H
+    assert np.allclose(real, 2000.0 * factor)
 
 
 def test_remaining_dose_integrates_each_readings_rate_until_the_next():
@@ -100,17 +115,15 @@ def test_an_ambient_above_the_rating_speeds_wear_out_up_far_more_steeply():
     assert np.isclose(arrhenius.above_rating(106.0), 2 ** (1 / 3)) and np.isclose(arrhenius.above_rating(108.0), 2.0)
     assert np.isclose(arrhenius.above_rating(111.0), 4.0) and np.isclose(arrhenius.above_rating(125.0), 2 ** (20 / 3))
     assert np.isclose(arrhenius.above_rating(91.0, 85.0), 4.0)  # an 85 °C part at 91 °C
-    seal = arrhenius.SEAL_RATE
     assert np.isclose(arrhenius.wear_rate(130.0, 1.0, 0.88, 125.0),
-                      arrhenius.acceleration(130.0, 0.88, 105.0) * 2 ** (20 / 3) + seal)
-    assert np.isclose(arrhenius.wear_rate(130.0, 0.5, 0.88, 125.0) - seal,
-                      (arrhenius.wear_rate(130.0, 1.0, 0.88, 125.0) - seal) / 4)
+                      arrhenius.acceleration(130.0, 0.88, 105.0) * 2 ** (20 / 3))
+    assert np.isclose(arrhenius.wear_rate(130.0, 0.5, 0.88, 125.0), arrhenius.wear_rate(130.0, 1.0, 0.88, 125.0) / 4)
 
 
 def test_an_ambient_entered_later_is_not_carried_back_into_the_aging_clock():
     # Core logged by the equipment, ambient written down only at the last reading.
     frame = pd.DataFrame({"Hours": [0.0, 100.0, 200.0], "Core_C": [100.0, 100.0, 112.0],
                           "Ambient_C": [np.nan, np.nan, 110.0]})
-    rates = aging_rates(frame, {"ea_wear_ev": 0.88})[0][:, 4] - arrhenius.SEAL_RATE
+    rates = aging_rates(frame, {"ea_wear_ev": 0.88})[0][:, 4]
     assert np.allclose(rates[:2], arrhenius.acceleration(100.0, 0.88, 105.0))  # earlier readings: no ambient rule
     assert np.isclose(rates[2], arrhenius.acceleration(112.0, 0.88, 105.0) * 2 ** (5 / 3))  # 110 °C ambient

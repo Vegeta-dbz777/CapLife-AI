@@ -1276,27 +1276,28 @@ def _model_card(measured: tuple[str, ...]) -> None:
         "hour counts as the wear-out Arrhenius factor relative to a 105 °C core (activation energy 0.72 eV: life "
         "doubles every 10 °C cooler, as datasheets state), times (V/V_rated)², times 4,000 h over the datasheet "
         "rated life (when given), and, with the ambient above the capacitor's rated temperature (105 °C if not "
-        "given), a further 2× for every 3 °C over it (about 1.26× per °C); on top comes the seal's own slow aging, "
-        "which no cooling stops, so no capacitor is predicted to last much beyond 15–20 years. **Gas** (H₂, internal pressure or case expansion reaching its limit) runs on a "
-        "gas clock: the leakage current's Arrhenius factor relative to 25 °C (activation energy 0.30 eV), "
+        "given), a further 2× for every 3 °C over it (about 1.26× per °C). **Gas** (H₂, internal pressure or case "
+        "expansion reaching its limit) runs on a gas clock at the same Arrhenius factor and rated-life scaling, "
         "times V/V_rated. One part of the network predicts the remaining time to the wear-out limits on the aging "
         "clock, and it does not read the gas clock, so the conditions ahead cannot change it; another predicts the "
         "remaining time to the gas limits on the gas clock. Each is divided by its clock's rate at the latest "
         "conditions (taken to continue) and remaining life is whichever comes first (10th, 50th and 90th "
-        "percentiles). A temperature change therefore changes the time to the wear-out limits by exactly the "
-        "wear-out Arrhenius factor and the time to the gas limits by the leakage current's. Without a recorded "
-        "temperature, both clocks are real hours. During training, indicators and conditions were hidden at "
+        "percentiles). Below the rated temperature, a temperature change therefore changes remaining life by exactly "
+        "the Arrhenius factor, whichever way the life ends. On top, total life is capped at an age limit of about "
+        "15 years (80% range about 12–18 years), as manufacturers cap their life formulas: however cool and lightly "
+        "loaded, the seal and electrolyte do not last for ever. Without a recorded temperature, both clocks are "
+        "real hours. During training, indicators and conditions were hidden at "
         "random, so the same network predicts from any combination of them.\n"
         f"- **Training data:** {fleets['train']['capacitors']:,} simulated capacitors "
         f"({fleets['train']['predictions']:,} prediction points) from a physics-inspired simulator: "
         "wear-out (electrolyte loss), whose rate follows the Arrhenius equation in kelvin relative to a 105 °C "
         "core (activation energy drawn per capacitor, 0.6–0.85 eV) and the square of applied over rated voltage, "
         "anchored on each capacitor's datasheet rated life (1,000–15,000 h series; about 9 in 10 outlast it at "
-        "the rated conditions, as the datasheet endurance test requires), plus a slow seal aging, "
+        "the rated conditions, as the datasheet endurance test requires), "
         "lowers capacitance and raises ESR and leakage; ripple current heats the core (less at higher operating "
         "frequencies, where ESR is lower), and half of the capacitors change operating conditions part-way "
-        "through life; the leakage current at the core temperature (Arrhenius relative to 25 °C, 0.2–0.45 eV) "
-        "generates hydrogen by Faraday's law; retained hydrogen raises internal pressure and bulges the case. "
+        "through life; the leakage current generates hydrogen by Faraday's law, at a rate that follows the same "
+        "Arrhenius factor; retained hydrogen raises internal pressure and bulges the case. "
         "Coefficients are illustrative, not fitted to a real capacitor series.\n"
         "- **End of life:** the first parameter to reach the limit you set. Defaults: capacitance loss "
         f"{EOL_LIMITS['capacitance_loss_pct']:.0f}%, ESR {EOL_LIMITS['esr_ratio']:g}× initial, leakage "
@@ -1698,10 +1699,10 @@ def render() -> None:
             detail += f" With the recorded conditions: {_hours(recorded_last['RUL_median_h'])}."
             factor = conditions.aging_rule_factor(conditions.latest(original), planned[str(device)], limits)
             if factor is not None:
-                detail += (f" The temperature law alone (Arrhenius on the core temperature, faster above the rated "
-                           f"temperature, the square of the voltage ratio, and the seal's own aging) gives "
-                           f"{_hours(recorded_last['RUL_median_h'] * factor)} if wear-out (capacitance, ESR, leakage) "
-                           "ends the life; where gas would end it first, the change is smaller.")
+                detail += (f" The aging law alone (Arrhenius on the core temperature, faster above the rated "
+                           f"temperature, and the square of the voltage ratio) gives "
+                           f"{_hours(recorded_last['RUL_median_h'] * factor)}, unless the 15-year age limit "
+                           "caps it.")
         metrics = [("Remaining useful life", _hours(last["RUL_median_h"]), delta),
                    ("80% range", f"{_compact(last['RUL_low_h'])}–{_compact(last['RUL_high_h'])} h", None),
                    ("Predicted end-of-life age", _hours(last["Hours"] + last["RUL_median_h"]), None),
@@ -1746,9 +1747,8 @@ def render() -> None:
                      "With changed operating conditions, the gold dashed line estimates the history had the "
                      "capacitor always run at them: each measured state moves to the hour it would have been "
                      "reached by the same aging law the predictions use (Arrhenius on the core temperature, the further "
-                     "speed-up with the ambient above the rated temperature, the square of the voltage ratio and the "
-                     "seal's own aging; gas "
-                     "from the leakage current), and gas, pressure and expansion gains scale with how much faster gas "
+                     "speed-up with the ambient above the rated temperature, and the square of the voltage ratio; gas "
+                     "generation follows the same Arrhenius factor), and gas, pressure and expansion gains scale with how much faster gas "
                      "forms per unit of aging. Real capacitors follow these laws only approximately." + ZOOM_HELP)
     alternative = (conditions.alternative_history(original, planned[str(device)], limits)
                    if planned.get(str(device)) else None)

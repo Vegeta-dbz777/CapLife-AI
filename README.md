@@ -51,18 +51,19 @@ least 5,000 h in 105 °C air at rated voltage and rated ripple current.
   law on the core temperature with activation energy 0.72 eV, which is the
   datasheets' "life doubles every 10 °C cooler" across 40–105 °C, times
   (V_rated/V)² for voltage below the rating (about 1.4× at 85% of the rating).
-  Gas generation follows leakage current's own Arrhenius law (0.30 eV).
-- **Seal aging:** electrolyte also escapes slowly through the rubber seal
-  whatever the temperature, so however cool and lightly loaded, no capacitor is
-  predicted to last much beyond 15–20 years (Chemi-Con caps its own life
-  estimates at 15 years).
+  Gas generation (H₂, internal pressure, case expansion) follows the same
+  Arrhenius factor, times V/V_rated, so below the rating a temperature change
+  scales remaining life by exactly the Arrhenius factor, whichever way the life
+  ends.
+- **Age limit:** however cool and lightly loaded, the seal and electrolyte do
+  not last for ever, so total life is capped at about 15 years (80% range about
+  12–18 years), as Chemi-Con caps its own life estimates at 15 years.
 - **Ambient above the rated temperature:** the capacitor is outside its
   specification, and aging speeds up a further 2× for every 3 °C of ambient over
   the rating, worked out per degree (about 1.26× per °C: 3.2× at 110 °C, 10× at
   115 °C, 102× at 125 °C for a 105 °C part). Below the rating the rated
-  temperature changes no prediction: how fast a capacitor ages is read from its
-  own measured drift, so a higher rating does not make the same capacitor last
-  longer. The
+  temperature matters only through the rated life (the hours it is stated at).
+  The
   page warns, with the speed-up, and treats the remaining life as a best case.
 
 When the ambient is not recorded it is estimated as the core temperature less

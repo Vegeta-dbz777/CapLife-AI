@@ -447,9 +447,10 @@ class TrainedModel(SixRULModel):
         pad = np.where(self.late(readings, measured, limits), self.near_adjustments[key], self.adjustments[key])
         rows = table.index[MIN_READINGS - 1:]
         live = ~table.loc[rows, "End_of_life_reached"].to_numpy(dtype=bool)
-        table.loc[rows[live], "RUL_low_h"] = six_rul._to_hours(q[live, 0] - pad[live])
-        table.loc[rows[live], "RUL_median_h"] = six_rul._to_hours(q[live, 1])
-        table.loc[rows[live], "RUL_high_h"] = six_rul._to_hours(q[live, 2] + pad[live])
+        capped = six_rul.cap_at_life_limit(table.loc[rows[live], "Hours"].to_numpy(dtype=float),
+                                           *six_rul.padded_hours(q[live], pad[live]))
+        for column, value in zip(("RUL_low_h", "RUL_median_h", "RUL_high_h"), capped):
+            table.loc[rows[live], column] = value
         table.loc[rows, "Sudden_failure_chance"] = chance
         return table
 
@@ -516,7 +517,7 @@ def train(histories: dict, labels: dict, modes: dict, training: list, signals: t
 
 # Bump when the model inputs or the package layout change; older packages then ask to be trained again.
 MODEL_FORMAT = 4  # 2: Arrhenius aging time and activation energies; 3: separate wear-out and gas clocks;
-# 4: datasheet-anchored aging (rated life, voltage squared, seal aging)
+# 4: datasheet-anchored aging (rated life, voltage squared, one Arrhenius law for both clocks, 15-year cap)
 
 
 class ModelFormatError(ValueError):

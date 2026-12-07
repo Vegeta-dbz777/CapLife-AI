@@ -11,16 +11,16 @@ Temperature and voltage act through the Arrhenius equation by construction
 - **Wear-out** (capacitance, ESR, leakage reaching a limit) runs on an aging clock: each hour at the
   recorded core temperature and voltage counts as the wear-out aging rate (Arrhenius relative to a 105 °C
   core with the series' wear-out activation energy, times the square of applied over rated voltage, times
-  4,000 h over the datasheet rated life when given, plus the seal's own aging).
+  4,000 h over the datasheet rated life when given).
 - **Gas** (hydrogen, internal pressure, case expansion reaching a limit) runs on a gas clock: each hour
-  counts as the leakage current's Arrhenius factor (relative to 25 °C, with its own activation energy)
-  times the voltage ratio.
+  counts as the same Arrhenius factor and rated-life scaling, times the voltage ratio.
 
 The network reads the history's age on both clocks and predicts the remaining time to the wear-out
 limits on the aging clock and to the gas limits on the gas clock. Each is divided by its clock's rate at
 the newest conditions (taken to hold from then on) and remaining life is whichever comes first. A
-temperature change therefore changes the time to the wear-out limits by exactly the wear-out Arrhenius
-factor, and the time to the gas limits by the leakage current's. When temperature or voltage is not
+temperature change below the rated temperature therefore changes remaining life by exactly the Arrhenius
+factor, whichever way life ends. Total life is capped on top at an age limit of about 15 years
+(``arrhenius.LIFE_LIMIT_H``), as manufacturers cap their life formulas. When temperature or voltage is not
 recorded, its factor is left out (taken as 1) and a flag says so; with neither, both clocks are real hours. Limits
 are the user's own (a capacitor series' tolerance): training capacitors get
 limits drawn at random from ``LIMIT_RANGES``, so the network predicts the time
@@ -300,9 +300,9 @@ def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.
     Returns ``rates`` (wear-out aging clock), ``gas`` and ``gas_rates`` (gas clock), each (readings, VARIANTS).
     Variant ``4 * t + 2 * v + r`` uses the temperature when ``t``, the voltage when ``v`` and the rated life when
     ``r`` (and when they were recorded); a group left out counts as factor 1 (105 °C core, rated voltage, a
-    4,000 h rated life). The aging clock adds the seal's own aging (``arrhenius.SEAL_RATE``). The gas clock runs at
-    the leakage current's Arrhenius factor (its own activation energy, relative to 25 °C) times the voltage ratio.
-    ``gas`` is log10 of the gas clock over the aging clock, centred on 2; 0 without temperature.
+    4,000 h rated life). The gas clock runs at the same Arrhenius factor and rated-life scaling, times the voltage
+    ratio (not its square), so a temperature change scales both clocks alike. ``gas`` is log10 of the gas clock over
+    the aging clock (0 at rated voltage).
     """
     limits = full_limits(limits)
     values = condition_values(readings)
@@ -312,7 +312,6 @@ def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.
     ambient, rated_temp = rating_inputs(readings, limits)
     heat = np.where(t_known, arrhenius.wear_acceleration(np.nan_to_num(core, nan=arrhenius.WEAR_REFERENCE_C),
                                                          limits[arrhenius.EA_WEAR_KEY], ambient, rated_temp), 1.0)
-    leak = np.where(t_known, arrhenius.leakage_factor(np.nan_to_num(core, nan=25.0), limits[arrhenius.EA_LEAKAGE_KEY]), 1.0)
     volt = np.where(v_known, np.nan_to_num(ratio, nan=1.0), 1.0)
     life = arrhenius.life_factor(rated_life(readings), rated_temp, limits[arrhenius.EA_WEAR_KEY])
     rates, gas = np.ones((len(readings), VARIANTS)), np.zeros((len(readings), VARIANTS))
@@ -321,11 +320,20 @@ def aging_rates(readings: pd.DataFrame, limits: dict | None = None) -> tuple[np.
         use_t, use_v, use_r = (bool(uses(variant, group)) for group in range(K))
         h = np.where(use_t, heat, 1.0)
         v = np.where(use_v, volt, 1.0)
-        rates[:, variant] = h * arrhenius.voltage_factor(v) * np.where(use_r, life, 1.0) + arrhenius.SEAL_RATE
-        gas_rates[:, variant] = np.where(use_t, leak, 1.0) * v
-        if use_t:
-            gas[:, variant] = np.where(t_known, np.log10(gas_rates[:, variant] / rates[:, variant]) - 2.0, 0.0)
+        r = np.where(use_r, life, 1.0)
+        rates[:, variant] = h * arrhenius.voltage_factor(v) * r
+        gas_rates[:, variant] = h * v * r
+        gas[:, variant] = np.log10(gas_rates[:, variant] / rates[:, variant])
     return rates, gas, gas_rates
+
+
+def cap_at_life_limit(age_h, low, mid, high) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each percentile of remaining life capped by the age limit (``arrhenius.LIFE_LIMIT_H``) less the age, as
+    manufacturers cap their life formulas: however cool and lightly loaded, a capacitor is not expected to last
+    much beyond about 15 years."""
+    age = np.asarray(age_h, dtype=float)
+    return tuple(np.minimum(np.asarray(value, dtype=float), np.maximum(limit - age, 0.0))
+                 for value, limit in zip((low, mid, high), arrhenius.LIFE_LIMIT_H))
 
 
 def rated_life(readings: pd.DataFrame) -> np.ndarray:
@@ -559,7 +567,7 @@ def _future_fractions(frame: pd.DataFrame, when: np.ndarray, hours: np.ndarray, 
 def capacitor_limits(meta: dict) -> dict:
     """A simulated capacitor's end-of-life limits, activation energies and ripple heating, as a user would enter them."""
     limits = {key[len("limit_"):]: value for key, value in meta.items() if key.startswith("limit_")}
-    return {**limits, arrhenius.EA_WEAR_KEY: meta["ea_wear_ev"], arrhenius.EA_LEAKAGE_KEY: meta["ea_leakage_ev"],
+    return {**limits, arrhenius.EA_WEAR_KEY: meta["ea_wear_ev"],
             HEATING_KEY: SIMULATED_RIPPLE_HEATING_K}
 
 
@@ -729,6 +737,13 @@ def _to_hours(values: np.ndarray) -> np.ndarray:
     return np.maximum(np.exp(values) - RUL_OFFSET_H, 0.0)
 
 
+def padded_hours(q: np.ndarray, pad) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """10th, 50th and 90th percentiles in hours, the outer two widened by the calibrated ``pad`` as a factor on the
+    hours themselves, so a change of operating conditions scales all three alike."""
+    pad = np.asarray(pad, dtype=float)
+    return _to_hours(q[:, 0]) * np.exp(-pad), _to_hours(q[:, 1]), _to_hours(q[:, 2]) * np.exp(pad)
+
+
 def _targets(data: dict, key: str, conditions: np.ndarray) -> np.ndarray:
     """The target for each example. ``"mechanisms"``: both remaining clock times for the condition groups used,
     and whether each was reached (n, 4)."""
@@ -873,8 +888,8 @@ def train(output: Path, seed: int = 7, epochs: int = 80, hidden: int = HIDDEN) -
         "hidden": hidden,
         "model": f"SixRULNet GRU, hidden {hidden}, quantile outputs (10th, 50th, 90th percentile) for two "
                  "mechanisms: remaining time to the wear-out limits on the aging clock (wear-out Arrhenius, 105 °C "
-                 "reference, square of the voltage ratio, rated life, seal aging) and to the gas limits on the gas clock (leakage-current "
-                 "Arrhenius, 25 °C reference, times the voltage ratio); each over its clock rate, whichever comes "
+                 "reference, square of the voltage ratio, rated life) and to the gas limits on the gas clock (the same "
+                 "Arrhenius and rated life, times the voltage ratio); each over its clock rate, whichever comes "
                  "first; trained with randomly hidden indicators and operating conditions, random end-of-life "
                  "limits and activation energies",
         "trajectory_model": f"TrajectoryNet GRU, hidden {hidden}: 10th, 50th and 90th percentiles of each "
@@ -958,8 +973,7 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
             conditions = {"all": None, "none": no_conditions(n_test), "no_life": without_life(n_test)}[case]
             x_test, q = _real_quantiles(net, test, np.tile(_subset_mask(subset), (n_test, 1)), conditions)
             pad = _stage_pad(x_test, *stages[case])
-            store[key] = _metrics(np.exp(test["y"]) - RUL_OFFSET_H, _to_hours(q[:, 0] - pad),
-                                  _to_hours(q[:, 1]), _to_hours(q[:, 2] + pad))
+            store[key] = _metrics(np.exp(test["y"]) - RUL_OFFSET_H, *padded_hours(q, pad))
 
     path_adjust = path_adjustment(path_net, cal, rng)
     path_metrics = trajectory_metrics(path_net, data, path_adjust)
@@ -974,8 +988,7 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
     for low_edge, high_edge in ((0.0, MID_LIMIT), (MID_LIMIT, NEAR_LIMIT), (NEAR_LIMIT, 1.0)):
         rows = (nearest >= low_edge) & (nearest < high_edge)
         by_closeness[f"{low_edge:.2f}-{high_edge:.2f}"] = _metrics(
-            np.exp(custom["y"][rows]) - RUL_OFFSET_H, _to_hours(q[rows, 0] - adjustment[rows]),
-            _to_hours(q[rows, 1]), _to_hours(q[rows, 2] + adjustment[rows]))
+            np.exp(custom["y"][rows]) - RUL_OFFSET_H, *padded_hours(q[rows], adjustment[rows]))
 
     baselines = {}
     test = data["test"]
@@ -996,16 +1009,17 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
         "condition_training_ranges": CONDITION_TRAINING_RANGES,
         "rated_life_training_range_h": RATED_LIFE_TRAINING_RANGE,
         "temperature_law": {"kind": "Arrhenius", "wear_reference_c": arrhenius.WEAR_REFERENCE_C,
-                            "leakage_reference_c": arrhenius.LEAKAGE_REFERENCE_C,
                             "activation_defaults_ev": arrhenius.ACTIVATION_DEFAULTS,
                             "activation_training_ranges_ev": arrhenius.ACTIVATION_RANGES,
                             "voltage_exponent": arrhenius.VOLTAGE_EXPONENT,
-                            "reference_rated_life_h": arrhenius.REFERENCE_LIFE_H, "seal_rate": arrhenius.SEAL_RATE,
+                            "reference_rated_life_h": arrhenius.REFERENCE_LIFE_H,
+                            "life_limit_h": {"p10": arrhenius.LIFE_LIMIT_H[0], "median": arrhenius.LIFE_LIMIT_H[1],
+                                             "p90": arrhenius.LIFE_LIMIT_H[2]},
                             "mechanisms": {"wear-out": {"limits": list(WEAR_SIGNALS),
                                                         "clock": "wear-out Arrhenius (105 °C reference) x (V/Vr)^2 "
-                                                                 "x 4,000 h / rated life, plus seal aging"},
+                                                                 "x 4,000 h / rated life"},
                                            "gas": {"limits": list(GAS_SIGNALS),
-                                                   "clock": "leakage-current Arrhenius (25 °C reference) x V/Vr"}}},
+                                                   "clock": "the same Arrhenius x V/Vr x 4,000 h / rated life"}}},
         "trajectory_model": training["trajectory_model"],
         "training_data": "Simulated capacitors from caplife.six_sim; not real measurements",
         "signals": list(SIGNALS), "step_features": list(STEP_FEATURES), "window": WINDOW,
@@ -1136,7 +1150,9 @@ class SixRULModel:
                 q = np.maximum(q, self.real_quantiles(readings, measured, floor))
             nearest = seen.to_numpy()[MIN_READINGS - 1:].max(axis=1)
             pad = self.interval_pad(readings, key, nearest)
-            low, mid, high = _to_hours(q[:, 0] - pad), _to_hours(q[:, 1]), _to_hours(q[:, 2] + pad)
+            low, mid, high = padded_hours(q, pad)
+            low, mid, high = cap_at_life_limit(readings["Hours"].to_numpy(dtype=float)[MIN_READINGS - 1:],
+                                               low, mid, high)
         for index in range(len(readings)):
             fractions = used.iloc[index]
             row = {"Hours": float(readings.loc[index, "Hours"])}
