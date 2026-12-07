@@ -14,16 +14,12 @@ def test_acceleration_is_the_arrhenius_equation_in_kelvin():
     assert arrhenius.per_10c(60.0) > 2.3 and arrhenius.per_10c(40.0) > arrhenius.per_10c(60.0)
 
 
-def test_wear_out_speeds_up_twice_as_steeply_above_the_rated_temperature():
-    # At or below the 105 °C rating wear-out follows Arrhenius alone.
-    for core in (40.0, 85.0, 105.0):
-        assert np.isclose(arrhenius.wear_acceleration(core), arrhenius.acceleration(core, 0.88, 105.0))
-    # Above it, a further 2x per 10 °C: life halves about every 5 °C.
-    assert np.isclose(arrhenius.above_rating(115.0), 2.0) and np.isclose(arrhenius.above_rating(125.0), 4.0)
-    assert np.isclose(arrhenius.wear_acceleration(125.0), arrhenius.acceleration(125.0, 0.88, 105.0) * 4.0)
-    assert np.isclose(arrhenius.wear_rate(125.0, 0.5), arrhenius.wear_acceleration(125.0) * 0.125)
-    assert abs(arrhenius.per_10c(105.0) - 4.0) < 0.05
-    assert 15 < arrhenius.wear_acceleration(125.0) < 16  # Arrhenius alone: 3.9
+def test_below_its_rated_temperature_wear_out_follows_arrhenius_alone():
+    # Ambient at or below the capacitor's rating (or unknown): the Arrhenius law on the core temperature, nothing more.
+    for core, ambient in ((40.0, 35.0), (85.0, 80.0), (110.0, 105.0), (120.0, np.nan)):
+        assert np.isclose(arrhenius.wear_acceleration(core, 0.88, ambient), arrhenius.acceleration(core, 0.88, 105.0))
+    assert np.isclose(arrhenius.above_rating(105.0), 1.0) and np.isclose(arrhenius.above_rating(np.nan), 1.0)
+    assert np.isclose(arrhenius.above_rating(120.0, 125.0), 1.0)  # a 125 °C part at 120 °C is within its rating
     # Leakage current, and with it gas, keeps its plain Arrhenius law.
     assert np.isclose(arrhenius.leakage_factor(125.0), arrhenius.acceleration(125.0, 0.30, 25.0))
 
@@ -41,10 +37,11 @@ def test_aging_rates_use_core_temperature_and_activation_energies():
     rates, gas, gas_rates = aging_rates(frame, {"ea_wear_ev": 0.7, "ea_leakage_ev": 0.4})
     assert np.allclose(rates[:, 0], 1.0)  # neither group used
     assert np.allclose(rates[:, 1], 0.8 ** 3)  # voltage only
-    # 115 °C is 5 °C above the 110 °C core of the rated-life test (105 °C ambient + the default 5 K ripple heating).
-    assert np.allclose(rates[:, 2], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0) * [1.0, 2 ** 0.5, 1.0])
-    no_heating = aging_rates(frame, {"ea_wear_ev": 0.7, "ea_leakage_ev": 0.4, "ripple_heating_k": 0.0})[0]
-    assert np.allclose(no_heating[:, 2], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0) * [1.0, 2.0, 1.0])
+    # No ambient or ripple recorded: the ambient is taken as the core, so 115 °C is 10 °C over the 105 °C rating.
+    assert np.allclose(rates[:, 2], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0) * [1.0, 4.0, 1.0])
+    # A 125 °C part is within its rating there.
+    rated = aging_rates(frame.assign(Rated_Temp_C=125.0), {"ea_wear_ev": 0.7, "ea_leakage_ev": 0.4})[0]
+    assert np.allclose(rated[:, 2], arrhenius.acceleration(frame["Core_C"], 0.7, 105.0))
     assert np.allclose(rates[:, 3], rates[:, 2] * 0.8 ** 3)
     assert (gas[:, 0] == 0).all() and (gas[:, 2] != 0).all()
     # The gas clock: leakage current's Arrhenius factor (its own activation energy, 25 °C reference) x voltage ratio.
@@ -81,16 +78,12 @@ def test_remaining_aging_becomes_real_hours_by_the_aging_rate():
 
 
 def test_an_ambient_above_the_rating_speeds_wear_out_up_far_more_steeply():
-    # Ambient above 105 °C: a further 2x per 5 °C (4x at 115 °C, 16x at 125 °C), however cool the core reads.
-    assert np.isclose(arrhenius.above_rating(111.0, 117.0, 115.0), 4.0)
-    assert np.isclose(arrhenius.above_rating(130.0, 110.0, 125.0), 16.0)
-    # Ambient within the rating or unknown: the core rule (2x per 10 °C above the rated-test core) alone.
-    assert np.isclose(arrhenius.above_rating(128.0, 110.0, 100.0), 2 ** 1.8)
-    assert np.isclose(arrhenius.above_rating(128.0, 110.0), 2 ** 1.8)
-    # The larger of the two applies, never both.
-    assert np.isclose(arrhenius.above_rating(140.0, 110.0, 107.0), 8.0)
-    assert np.isclose(arrhenius.wear_rate(125.0, 1.0, 0.88, 110.0, 125.0),
-                      arrhenius.acceleration(125.0, 0.88, 105.0) * 16.0)
+    # Above the rated temperature: a further 2x per 5 °C of ambient over it (2x at 110 °C, 4x at 115, 16x at 125).
+    assert np.isclose(arrhenius.above_rating(110.0), 2.0) and np.isclose(arrhenius.above_rating(115.0), 4.0)
+    assert np.isclose(arrhenius.above_rating(125.0), 16.0)
+    assert np.isclose(arrhenius.above_rating(95.0, 85.0), 4.0)  # an 85 °C part at 95 °C
+    assert np.isclose(arrhenius.wear_rate(130.0, 1.0, 0.88, 125.0), arrhenius.acceleration(130.0, 0.88, 105.0) * 16.0)
+    assert np.isclose(arrhenius.wear_rate(130.0, 0.5, 0.88, 125.0), arrhenius.wear_rate(130.0, 1.0, 0.88, 125.0) / 8)
 
 
 def test_an_ambient_entered_later_is_not_carried_back_into_the_aging_clock():

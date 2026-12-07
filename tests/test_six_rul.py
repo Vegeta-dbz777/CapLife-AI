@@ -159,7 +159,8 @@ def test_three_parameter_histories_get_health_and_remaining_life(model):
     last = result.iloc[-1]
     assert pd.notna(last["RUL_median_h"]) and last["RUL_low_h"] <= last["RUL_median_h"] <= last["RUL_high_h"]
     assert np.isnan(last["Pressure_Abs_kPa_health_pct"]) and not np.isnan(last["ESR_ohm_health_pct"])
-    assert last["Overall_health_pct"] == min(last[f"{s}_health_pct"] for s in COMMON_SUBSET)
+    # Overall health is the share of the whole life still ahead: remaining life over predicted end-of-life age.
+    assert np.isclose(last["Overall_health_pct"], 100 * last["RUL_median_h"] / (last["Hours"] + last["RUL_median_h"]))
     assert model.metrics_for(COMMON_SUBSET)["predictions"] > 0
 
 

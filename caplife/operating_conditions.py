@@ -10,34 +10,41 @@ import numpy as np
 import pandas as pd
 
 from caplife import arrhenius
-from caplife.six_rul import (CONDITION_LABELS, condition_values, conditions_outside_training, core_temperature,
-                             full_limits)
-from caplife.six_sim import (CONDITION_COLUMNS, HEATING_KEY, RATED_TEMP_C, RIPPLE_HEATING_RANGE_K, frequency_multiplier,
-                             ripple_heating)
+from caplife.six_rul import CONDITION_LABELS, condition_values, conditions_outside_training, full_limits
+from caplife.six_sim import CONDITION_COLUMNS, HEATING_KEY, RATED_TEMP_C, frequency_multiplier, ripple_heating
 
 # Inputs for planned conditions: column, label, unit, step.
+# What the capacitor runs at, then its datasheet ratings: the page shows them as two rows, each rating under the
+# operating value it limits.
 PLANNED_INPUTS = (
     ("Ambient_C", "Ambient temperature", "°C", 1.0),
     ("Voltage_V", "Applied voltage", "V", 1.0),
-    ("Rated_V", "Rated voltage", "V", 1.0),
     ("Ripple_A", "Ripple current", "A", 0.05),
-    ("Rated_Ripple_A", "Rated ripple current", "A", 0.05),
     ("Ripple_Hz", "Operating frequency", "Hz", 100.0),
+    ("Rated_Temp_C", "Rated temperature", "°C", 5.0),
+    ("Rated_V", "Rated voltage", "V", 1.0),
+    ("Rated_Ripple_A", "Rated ripple current", "A", 0.05),
 )
+PLANNED_ROW = 4  # boxes per row on the page
 
 
-AMBIENT_ABOVE_RATING = (f"Ambient {{ambient:.0f}} °C is above the {RATED_TEMP_C:.0f} °C rated temperature. A datasheet's "
-                        "rated (upper category) temperature is the air around the capacitor, and no datasheet allows "
-                        "running it in hotter air: this is outside the part's specification, not just a shorter life. "
-                        "Wear-out is therefore taken to speed up far more steeply there: a further 2× for every "
-                        f"{arrhenius.AMBIENT_ABOVE_RATING_DOUBLING_K:g} °C of ambient above {RATED_TEMP_C:.0f} °C, here "
-                        "{factor:.1f} times faster than the Arrhenius law alone.")
+AMBIENT_ABOVE_RATING = ("Ambient {ambient:.0f} °C{estimated} is above the {rated:.0f} °C rated temperature. A datasheet's "
+                        "rated temperature is the air around the capacitor, and no datasheet allows running it in hotter "
+                        "air: this is outside the part's specification, not just a shorter life. Aging is therefore taken "
+                        f"to speed up far more steeply there: a further 2× for every {arrhenius.ABOVE_RATING_DOUBLING_K:g} °C "
+                        "of ambient above the rating, here {factor:.1f} times faster than the Arrhenius law alone.")
 
 
-def ambient_above_rating(ambient: float) -> str:
-    """The judgement of an ambient temperature above the rating, with the extra wear-out speed-up it brings."""
-    factor = float(arrhenius.above_rating(-np.inf, arrhenius.WEAR_REFERENCE_C, ambient))
-    return AMBIENT_ABOVE_RATING.format(ambient=ambient, factor=factor)
+def rated_temperature(values: pd.Series | dict) -> float:
+    """A capacitor's rated temperature from its conditions (the datasheet value), 105 °C if not given."""
+    rated = float(values.get("Rated_Temp_C", np.nan))
+    return rated if np.isfinite(rated) and rated > 0 else RATED_TEMP_C
+
+
+def ambient_above_rating(ambient: float, rated: float = RATED_TEMP_C, estimated: bool = False) -> str:
+    """The judgement of an ambient temperature above the rating, with the extra aging speed-up it brings."""
+    return AMBIENT_ABOVE_RATING.format(ambient=ambient, rated=rated, factor=float(arrhenius.above_rating(ambient, rated)),
+                                       estimated=" (estimated from the core temperature)" if estimated else "")
 
 
 def recorded_columns(readings: pd.DataFrame) -> list[str]:
@@ -99,12 +106,30 @@ def _core_estimate(values: pd.Series | dict, heating_k: float) -> float:
     return float(ambient + (heating if np.isfinite(heating) else 0.0))
 
 
+def ambient_estimate(values: pd.Series | dict, limits: dict | None = None) -> tuple[float, bool]:
+    """The ambient temperature, and whether it was estimated: recorded, else the recorded core temperature less its
+    ripple heating (the core alone without a ripple record). NaN when neither is known."""
+    ambient = float(values.get("Ambient_C", np.nan))
+    if np.isfinite(ambient):
+        return ambient, False
+    core = float(values.get("Core_C", np.nan))
+    heating = _heating(values.get("Ripple_A", np.nan), values.get("Rated_Ripple_A", np.nan),
+                       values.get("Ripple_Hz", np.nan), _heating_k(limits))
+    return core - (heating if np.isfinite(heating) else 0.0), np.isfinite(core)
+
+
+def _wear(core: float, values: pd.Series | dict, limits: dict | None) -> float:
+    """Wear-out acceleration at a core temperature: Arrhenius, and the speed-up with the ambient above the rating."""
+    return float(arrhenius.wear_acceleration(core, full_limits(limits)[arrhenius.EA_WEAR_KEY],
+                                             ambient_estimate(values, limits)[0], rated_temperature(values)))
+
+
 def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = None) -> float | None:
     """How much longer remaining life is under planned conditions by the Arrhenius aging law.
 
     Wear-out aging runs at the Arrhenius factor exp(Ea / k_B (1/T_before - 1/T_after)) of the core
-    temperature in kelvin, with the series' wear-out activation energy (``limits``, default 0.88 eV), times
-    the extra speed-up above the rated temperature (see ``caplife.arrhenius``), and with the cube of applied
+    temperature in kelvin, with the wear-out activation energy (default 0.88 eV), times the extra speed-up
+    with the ambient above the rated temperature (see ``caplife.arrhenius``), and with the cube of applied
     over rated voltage (used only when both are known before and after). None when no temperature is known.
     """
     after = {**recorded.to_dict(), **{key: value for key, value in planned.items() if value is not None}}
@@ -115,10 +140,7 @@ def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = 
     before_c, after_c = _core_estimate(recorded, heating_k), _core_estimate(after, heating_k)
     if not (np.isfinite(before_c) and np.isfinite(after_c)):
         return None
-    ea, rated = full_limits(limits)[arrhenius.EA_WEAR_KEY], arrhenius.rated_core(heating_k)
-    ambient = lambda values: float(values.get("Ambient_C", np.nan))
-    factor = float(arrhenius.wear_acceleration(before_c, ea, rated, ambient(recorded))
-                   / arrhenius.wear_acceleration(after_c, ea, rated, ambient(after)))
+    factor = _wear(before_c, recorded, limits) / _wear(after_c, after, limits)
     ratio = lambda values: values.get("Voltage_V", np.nan) / values.get("Rated_V", np.nan)
     with np.errstate(divide="ignore", invalid="ignore"):
         v_before, v_after = ratio(recorded), ratio(after)
@@ -140,8 +162,9 @@ def _rates(values: pd.DataFrame, use_voltage: bool, limits: dict | None = None) 
     limits = full_limits(limits)
     core = values.apply(_core_estimate, axis=1, heating_k=limits[HEATING_KEY]).to_numpy(dtype=float)
     ratio = (values["Voltage_V"] / values["Rated_V"]).to_numpy(dtype=float) if use_voltage else np.ones(len(values))
-    return (arrhenius.wear_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY], arrhenius.rated_core(limits[HEATING_KEY]),
-                                values["Ambient_C"].to_numpy(dtype=float)),
+    ambient = np.array([ambient_estimate(row, limits)[0] for _, row in values.iterrows()])
+    rated = np.array([rated_temperature(row) for _, row in values.iterrows()])
+    return (arrhenius.wear_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY], ambient, rated),
             arrhenius.leakage_factor(core, limits[arrhenius.EA_LEAKAGE_KEY]) * ratio)
 
 
@@ -209,28 +232,11 @@ def with_planned(readings: pd.DataFrame, planned: dict, limits: dict | None = No
     return changed
 
 
-def ripple_heating_used(readings: pd.DataFrame, planned: dict | None = None) -> bool:
-    """Whether the series' core heating at the rated ripple current changes any core temperature the model uses for
-    one capacitor's readings (with ``planned`` conditions from its latest reading on, if any).
-
-    It does where a core temperature is estimated (no core temperature recorded, but a ripple current is), and where
-    a planned ripple current, rated ripple current or frequency moves a recorded one. A recorded core temperature
-    already contains the ripple heating, so otherwise the setting has no effect.
-    """
-    readings = readings.sort_values("Hours") if "Hours" in readings else readings
-    cores = []
-    for heating_k in RIPPLE_HEATING_RANGE_K:
-        changed = with_planned(readings, planned, {HEATING_KEY: heating_k}) if planned else readings
-        cores.append(core_temperature(condition_values(changed), heating_k))
-    return not np.allclose(*cores, equal_nan=True)
-
-
 def judgements(values: pd.Series, limits: dict | None = None) -> list[tuple[str, str, str]]:
     """(level, short label, message) for one set of conditions in user units; level 'error', 'warning' or 'info'.
 
-    A recorded core temperature is judged against the core of the datasheet's endurance test (the 105 °C rated
-    ambient plus the series' core heating at rated ripple, from ``limits``); an ambient temperature against the
-    105 °C rating itself, which datasheets give for the surrounding air.
+    The temperature is judged by the ambient (estimated from the core temperature if not recorded) against the
+    capacitor's rated temperature (105 °C if not given), which datasheets give for the surrounding air.
     """
     derived = condition_values(pd.DataFrame([values]))
     ratio = lambda name: float(derived[name].iloc[0])
@@ -262,32 +268,22 @@ def judgements(values: pd.Series, limits: dict | None = None) -> list[tuple[str,
         else:
             notes.append(("info", f"Ripple {ripple:.0%} of rated", f"Ripple current is {ripple:.0%} of the rated ripple "
                                   f"current{at}."))
-    limits = full_limits(limits)
-    heating_k, ea = limits[HEATING_KEY], limits[arrhenius.EA_WEAR_KEY]
-    core, ambient = float(values.get("Core_C", np.nan)), float(values.get("Ambient_C", np.nan))
+    ambient, estimated = ambient_estimate(values, limits)
+    rated = rated_temperature(values)
+    core = float(values.get("Core_C", np.nan))
     if np.isfinite(core):
-        rated, rule = arrhenius.rated_core(heating_k), (
-            f"the {arrhenius.rated_core(heating_k):.0f} °C core of the rated-life test ({RATED_TEMP_C:.0f} °C ambient "
-            f"plus {heating_k:g} K of heating at the rated ripple current)")
-        hot, which = core, "Core"
-    else:
-        rated, rule, hot, which = RATED_TEMP_C, f"the {RATED_TEMP_C:.0f} °C rating of a typical long-life series", ambient, "Ambient"
-    per_10 = lambda: arrhenius.per_10c(hot - 10, ea, arrhenius.rated_core(heating_k))
-    if np.isfinite(hot) and not (which == "Ambient" and hot > RATED_TEMP_C):  # that is judged just below
-        if hot > rated:
-            notes.append(("error", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is above {rule}. No "
-                                   "datasheet life applies above the rating, so wear-out is taken to speed up twice as "
-                                   "steeply there as by the Arrhenius law: the last 10 °C of heat cut wear-out life "
-                                   f"about {per_10():.1f}-fold."))
-        elif hot > rated - 10:
-            notes.append(("warning", f"{which} {hot:.0f} °C", f"{which} temperature {hot:.0f} °C is within 10 °C of {rule}; "
-                                     f"by the Arrhenius law ({ea:.2f} eV) running 10 °C cooler lengthens wear-out life "
-                                     f"about {per_10():.1f}-fold."))
+        notes.append(("info", f"Core {core:.0f} °C", f"Core temperature {core:.0f} °C, as recorded or planned."))
+    if np.isfinite(ambient):
+        short = f"Ambient {ambient:.0f} °C" + (" (est.)" if estimated else "")
+        said = f"Ambient temperature {ambient:.0f} °C" + (" (estimated from the core temperature)" if estimated else "")
+        if ambient > rated:
+            notes.append(("error", short, ambient_above_rating(ambient, rated, estimated)))
+        elif ambient > rated - 10:
+            notes.append(("warning", short, f"{said} is within 10 °C of the {rated:.0f} °C rated temperature; by the "
+                                            f"Arrhenius law running 10 °C cooler lengthens wear-out life about "
+                                            f"{arrhenius.per_10c(ambient - 10):.1f}-fold."))
         else:
-            notes.append(("info", f"{which} {hot:.0f} °C", f"{which} temperature is {hot:.0f} °C, at least 10 °C below "
-                                  f"{rule}."))
-    if np.isfinite(ambient) and ambient > RATED_TEMP_C:
-        notes.append(("error", f"Ambient {ambient:.0f} °C", ambient_above_rating(ambient)))
+            notes.append(("info", short, f"{said} is at least 10 °C below the {rated:.0f} °C rated temperature."))
     outside = conditions_outside_training(derived.iloc[0])
     if outside:
         notes.append(("warning", "Outside training range", "Outside the conditions the model was trained on, so its prediction is an "
@@ -322,4 +318,4 @@ def describe(values: pd.Series) -> str:
 
 
 __all__ = ["CONDITION_LABELS", "PLANNED_INPUTS", "aging_rule_factor", "describe", "latest", "planned_core",
-           "judgements", "recorded_columns", "ripple_heating_used", "stress_notes", "summary_columns", "with_planned"]
+           "judgements", "recorded_columns", "stress_notes", "summary_columns", "with_planned"]

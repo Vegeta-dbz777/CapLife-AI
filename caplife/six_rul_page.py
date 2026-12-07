@@ -22,13 +22,11 @@ from caplife.file_reader import read_measurement_file
 from caplife.upload_ui import kept_file_uploader, show_notes
 from caplife.real_data import RealDataValidationError, validate_real_measurements
 from caplife.six_rul import (
-    INDICATOR_LABELS, LIMIT_KEYS, MIN_READINGS, SixRULModel, condition_values, core_temperature,
-    current_limit_used, full_limits, limit_used, subset_key, value_at_fraction,
+    INDICATOR_LABELS, LIMIT_KEYS, MIN_READINGS, SixRULModel, current_limit_used, full_limits, limit_used,
+    rating_inputs, subset_key, value_at_fraction,
 )
 from caplife import operating_conditions as conditions
-from caplife import arrhenius
-from caplife.six_sim import (ATMOSPHERE_KPA, CONDITION_COLUMNS, DEFAULT_RIPPLE_HEATING_K, EOL_LIMITS, HEATING_KEY,
-                             LIMIT_RANGES, RATED_TEMP_C, RIPPLE_HEATING_RANGE_K, SIGNALS)
+from caplife.six_sim import ATMOSPHERE_KPA, CONDITION_COLUMNS, EOL_LIMITS, LIMIT_RANGES, SIGNALS
 from caplife.versioning import code_version
 
 ARTIFACT_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "six_rul"
@@ -53,41 +51,6 @@ LIMIT_INPUTS = {
     "Case_Expansion_um": ("Case expansion (µm)", 1.0),
     "H2_Generated_mL_STP": ("H₂ generated (mL)", 0.1),
     "Pressure_Abs_kPa": ("Internal pressure (kPa, absolute)", 5.0),
-}
-# The two activation energies of the Arrhenius law (eV): label, step.
-ACTIVATION_INPUTS = {
-    "ea_wear_ev": ("Wear-out activation energy (eV)", 0.02),
-    "ea_leakage_ev": ("Leakage-current activation energy (eV)", 0.01),
-}
-ACTIVATION_HELP = {
-    "ea_wear_ev": "Arrhenius activation energy of wear-out (electrolyte loss and the oxide degradation with it), "
-                  "which lowers capacitance and raises ESR and leakage. Aging runs exp(Ea/k_B (1/T_ref − 1/T)) "
-                  "times faster at core temperature T (kelvin) than at the 105 °C rating. The default 0.88 eV gives "
-                  "the datasheet rule of 2× per 10 °C at 105 °C, and more per 10 °C at lower temperatures. Above the "
-                  "rating, where no datasheet life applies, aging speeds up a further 2× per 10 °C (life halves about "
-                  "every 5 °C). The rating is the 105 °C ambient of the datasheet's life test, run with the rated "
-                  "ripple current, so this starts at a core of 105 °C plus the core heating at rated ripple. With the "
-                  "ambient itself above 105 °C (outside the specification) aging speeds up a further 2× per 5 °C of "
-                  "ambient instead, whichever is more.",
-    "ea_leakage_ev": "Arrhenius activation energy of the leakage current at the operating temperature (relative to "
-                     "25 °C). Leakage current makes hydrogen, so this sets how temperature changes the time to the "
-                     "H₂, internal pressure and case expansion limits. Default 0.30 eV.",
-}
-# The temperature settings of a capacitor series: both activation energies and the core heating at the rated
-# ripple current. Label, step, input format, allowed range, default.
-TEMPERATURE_INPUTS = {
-    **{name: (label, step, "%.2f", arrhenius.ACTIVATION_RANGES[name], arrhenius.ACTIVATION_DEFAULTS[name])
-       for name, (label, step) in ACTIVATION_INPUTS.items()},
-    HEATING_KEY: ("Core heating at rated ripple (K)", 0.5, "%.1f", RIPPLE_HEATING_RANGE_K, DEFAULT_RIPPLE_HEATING_K),
-}
-TEMPERATURE_HELP = {
-    **ACTIVATION_HELP,
-    HEATING_KEY: "How much hotter than the ambient air the core runs at the rated ripple current (120 Hz), from the "
-                 "datasheet: the rated ripple current is the current that heats the core by this amount, typically "
-                 "about 5 K for 105 °C capacitors. Ripple heating grows with the square of the current (P = I² × ESR), "
-                 "so at half the rated current it is a quarter of this, and it is less at higher frequencies. Used to "
-                 "estimate the core temperature when the data has none, and to move a recorded core temperature when "
-                 "you change the ripple current. Default 5 K.",
 }
 LIMITS_STATE = "caplife_six_limits"
 CONDITIONS_STATE = "caplife_six_conditions"
@@ -341,22 +304,27 @@ def _assess(measurements: pd.DataFrame, limits: dict, planned: dict) -> dict[str
 def _device_limits(devices) -> dict:
     """Each capacitor's end-of-life limits: the defaults until a user changes them."""
     stored = st.session_state.setdefault(LIMITS_STATE, {})
-    return {str(device): full_limits(stored.get(str(device))) for device in devices}
+    return {str(device): full_limits(_user_limits(stored.get(str(device)))) for device in devices}
 
 
 AMBIENT_FROM_CORE = ("Not recorded in the data, but the core temperature is. The ambient it ran in is taken as the "
-                     "core temperature less its ripple heating (the core heating setting with the limits), so a value "
-                     "entered here moves the core temperature by the difference.")
-HEATING_UNUSED = ("Not used for this capacitor: its data records the core temperature, which already includes the "
-                  "ripple heating, or it records no ripple current. It is used when the core temperature has to be "
-                  "estimated, or when you change the ripple current or frequency under operating conditions.")
+                     "core temperature less its ripple heating, so a value entered here moves the core temperature by "
+                     "the difference.")
+RATED_TEMP_HELP = ("The capacitor's rated (upper category) temperature from its datasheet, e.g. 105 °C in "
+                   "\"105 °C, 5,000 h\". Below it, aging follows the Arrhenius law; with the ambient above it, the "
+                   "capacitor is outside its specification and ages a further 2× faster for every 5 °C over. 105 °C "
+                   "is used when the data does not give it.")
 
 
-def _limit_inputs(device: str, measured: tuple[str, ...], heating_used: bool = True) -> dict:
-    """Six limit boxes for the selected capacitor; returns its limits. The core heating box is greyed out when it
-    cannot change anything for this capacitor (``heating_used`` False)."""
+def _user_limits(limits: dict | None) -> dict:
+    """Only the end-of-life limits a user set: the temperature law's settings run in the background."""
+    return {key: value for key, value in (limits or {}).items() if key in EOL_LIMITS}
+
+
+def _limit_inputs(device: str, measured: tuple[str, ...]) -> dict:
+    """Six limit boxes for the selected capacitor; returns its limits."""
     stored = st.session_state.setdefault(LIMITS_STATE, {})
-    current = full_limits(stored.get(device))
+    current = full_limits(_user_limits(stored.get(device)))
     widget = lambda signal: f"caplife_six_limit_{device}_{signal}"
 
     def changed(signal):
@@ -366,16 +334,13 @@ def _limit_inputs(device: str, measured: tuple[str, ...], heating_used: bool = T
         stored.pop(device, None)
         for signal in SIGNALS:
             st.session_state[widget(signal)] = _shown_limit(signal, EOL_LIMITS[LIMIT_KEYS[signal]])
-        for name, (*_, default) in TEMPERATURE_INPUTS.items():
-            st.session_state[widget(name)] = default
-
-    def changed_activation(name):
-        stored.setdefault(device, {})[name] = float(st.session_state[widget(name)])
 
     st.markdown(f"**End-of-life limits for {device}**",
                 help="The failure boundary of each parameter for this capacitor's series, for example from its "
                      "datasheet tolerance. Health, end of life and every prediction on this page use these limits. "
-                     "Capacitance, ESR and leakage are measured from the capacitor's first reading.")
+                     "Capacitance, ESR and leakage are measured from the capacitor's first reading. Temperature is "
+                     "handled in the background from the operating conditions: the Arrhenius law below the rated "
+                     "temperature, and much faster aging above it.")
     for index, signal in enumerate(SIGNALS):
         if index % 3 == 0:  # one row of three at a time, so a phone stacks them in reading order
             columns = st.columns(3)
@@ -388,31 +353,14 @@ def _limit_inputs(device: str, measured: tuple[str, ...], heating_used: bool = T
             help=("Not measured for this capacitor." if signal not in measured else
                   f"Allowed: {_shown_limit(signal, low):g} to {_shown_limit(signal, high):g}, the range the model "
                   "was trained on."), **kwargs)
-    st.markdown("**Temperature dependence (Arrhenius)**",
-                help="How strongly temperature speeds up aging for this capacitor's series, and how much its ripple "
-                     "current heats it. The time to the capacitance, ESR and leakage limits changes by the wear-out "
-                     "Arrhenius factor, and the time to the H₂, pressure and expansion limits by the leakage current's; "
-                     "remaining life is whichever comes first. Both use the core temperature in kelvin.")
-    columns = st.columns(3)
-    for column, (name, (label, step, shown, (low, high), _)) in zip(columns, TEMPERATURE_INPUTS.items()):
-        kwargs = {} if widget(name) in st.session_state else {"value": float(current[name])}
-        allowed = (f"Allowed: {low:g} to {high:g} eV, the range the model was trained on." if name != HEATING_KEY
-                   else f"Allowed: {low:g} to {high:g} K.")
-        unused = name == HEATING_KEY and not heating_used
-        column.number_input(label, min_value=low, max_value=high, step=step, format=shown, key=widget(name),
-                            persist_state="session", on_change=changed_activation, args=(name,), disabled=unused,
-                            help=f"{HEATING_UNUSED + ' ' if unused else ''}{TEMPERATURE_HELP[name]} {allowed}", **kwargs)
     st.button("Reset to defaults", on_click=reset, key=f"caplife_six_reset_{device}")
-    return full_limits(stored.get(device))
+    return full_limits(_user_limits(stored.get(device)))
 
 
-def _limit_boxes(limits: dict, measured: tuple[str, ...], heating_used: bool = True) -> list[tuple[str, str, bool]]:
+def _limit_boxes(limits: dict, measured: tuple[str, ...]) -> list[tuple[str, str, bool]]:
     """The six limit boxes as shown: label, value, and whether the parameter is measured."""
-    unused = lambda name: " (not used)" if name == HEATING_KEY and not heating_used else ""
-    return ([(LIMIT_INPUTS[signal][0], f"{_shown_limit(signal, limits[LIMIT_KEYS[signal]]):,.2f}", signal in measured)
-             for signal in SIGNALS]
-            + [(label, f"{full_limits(limits)[name]:{shown[1:]}}{unused(name)}", True)
-               for name, (label, _, shown, *_) in TEMPERATURE_INPUTS.items()])
+    return [(LIMIT_INPUTS[signal][0], f"{_shown_limit(signal, limits[LIMIT_KEYS[signal]]):,.2f}", signal in measured)
+            for signal in SIGNALS]
 
 
 PROBABLE_LIFE = "Probable Remaining Life (h)"  # the median remaining life
@@ -446,14 +394,14 @@ def _fleet_table(results: dict, actual: dict | None = None, recorded: dict | Non
         last = assessment.iloc[-1]
         recorded_last = (recorded or {}).get(device, (None, assessment))[1].iloc[-1]
         has_rul = "RUL_median_h" in assessment and pd.notna(last.get("RUL_median_h"))
+        failed = bool(actual) and str(device) in actual  # the file records that it failed: no health left
         row = {
             "Capacitor": device,
             "Parameters": f"{len(_measured(results[device][0]))} of 6",
             "Latest Reading (h)": last["Hours"],
-            "Overall Health (%)": round(last["Overall_health_pct"]),
+            "Overall Health (%)": 0 if failed else round(last["Overall_health_pct"]),
             "Limiting Indicator": last["Limiting_indicator"],
-            "Status": FAILED if actual and str(device) in actual else
-                      _status(last["Overall_health_pct"], bool(last["End_of_life_reached"])),
+            "Status": FAILED if failed else _status(last["Overall_health_pct"], bool(last["End_of_life_reached"])),
             PROBABLE_LIFE: last["RUL_median_h"] if has_rul else np.nan,
             "Remaining Life, 80% Range (h)": (f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f}"
                                               if has_rul else f"Needs {MIN_READINGS} readings"),
@@ -1318,9 +1266,10 @@ def _model_card(measured: tuple[str, ...]) -> None:
         "and the limit it is measured against. Temperature and voltage act through the **Arrhenius equation** "
         "exp(Eₐ/k_B (1/T_ref − 1/T)) at the recorded core temperature T (kelvin), separately for the two ways "
         "life ends. **Wear-out** (capacitance, ESR or leakage reaching its limit) runs on an aging clock: each real "
-        "hour counts as the wear-out Arrhenius factor relative to the 105 °C rating, with your wear-out activation "
-        "energy, times (V/V_rated)³. **Gas** (H₂, internal pressure or case expansion reaching its limit) runs on a "
-        "gas clock: the leakage current's Arrhenius factor relative to 25 °C, with its own activation energy, "
+        "hour counts as the wear-out Arrhenius factor relative to 105 °C (activation energy 0.88 eV), times "
+        "(V/V_rated)³, and, with the ambient above the capacitor's rated temperature (105 °C if not given), a "
+        "further 2× for every 5 °C over it. **Gas** (H₂, internal pressure or case expansion reaching its limit) runs on a "
+        "gas clock: the leakage current's Arrhenius factor relative to 25 °C (activation energy 0.30 eV), "
         "times V/V_rated. One part of the network predicts the remaining time to the wear-out limits on the aging "
         "clock, and it does not read the gas clock, so the conditions ahead cannot change it; another predicts the "
         "remaining time to the gas limits on the gas clock. Each is divided by its clock's rate at the latest "
@@ -1488,7 +1437,8 @@ def _device_conditions(devices) -> dict:
 
 def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, limits: dict | None = None
                       ) -> tuple[list[tuple[str, str, str | None]], list[tuple[str, str]]]:
-    """Six operating-condition boxes for the selected capacitor, filled with its latest recorded values."""
+    """Operating-condition boxes for the selected capacitor, filled with its latest recorded values: what it runs at,
+    then its datasheet ratings."""
     stored = st.session_state.setdefault(CONDITIONS_STATE, {})
     widget = lambda column: f"caplife_six_condition_{device}_{column}"
 
@@ -1512,21 +1462,23 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
     st.markdown(f"**Operating conditions for {device}**",
                 help="Filled in with the latest conditions in the data. The model reads the conditions recorded "
                      "with every reading and assumes the latest ones continue. Change a value to see how remaining "
-                     "life, end of life and the parameter forecasts change if the capacitor runs at those conditions "
-                     "from its latest reading on; the measured history stays as it is. The core temperature moves "
-                     "with the ambient temperature and ripple heating (the series' core heating at the rated ripple "
-                     "current, set with the limits, default 5 K; less at higher frequencies).")
+                     "life, end of life, overall health and the parameter forecasts change if the capacitor runs at "
+                     "those conditions from its latest reading on; the measured history stays as it is. Temperature "
+                     "is handled in the background: below the rated temperature aging follows the Arrhenius law, "
+                     "and above it the capacitor ages a further 2× faster for every 5 °C over.")
     own = stored.get(device, {})
     for index, (column, label, unit, step) in enumerate(conditions.PLANNED_INPUTS):
-        if index % 3 == 0:  # one row of three at a time, so a phone stacks them in reading order
-            columns = st.columns(3)
+        if index % conditions.PLANNED_ROW == 0:  # one row at a time, so a phone stacks them in reading order
+            columns = st.columns(conditions.PLANNED_ROW)
         value = own.get(column, recorded.get(column, np.nan))
         kwargs = {} if widget(column) in st.session_state else {"value": float(value) if np.isfinite(value) else None}
         seen = recorded.get(column, np.nan)
-        columns[index % 3].number_input(
+        columns[index % conditions.PLANNED_ROW].number_input(
             f"{label} ({unit})", min_value=0.0, step=step, format="%g", key=widget(column), persist_state="session", on_change=changed, args=(column,),
-            placeholder="Not recorded",
-            help=(f"Latest recorded: {seen:,.4g} {unit}." if np.isfinite(seen) else
+            placeholder="105 °C used" if column == "Rated_Temp_C" else "Not recorded",
+            help=(RATED_TEMP_HELP + (f" Latest recorded: {seen:,.4g} {unit}." if np.isfinite(seen) else "")
+                  if column == "Rated_Temp_C" else
+                  f"Latest recorded: {seen:,.4g} {unit}." if np.isfinite(seen) else
                   AMBIENT_FROM_CORE if column == "Ambient_C" and np.isfinite(recorded.get("Core_C", np.nan)) else
                   "Not recorded in the data."),
             **kwargs)
@@ -1541,7 +1493,8 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
     elif not recorded.notna().any():
         row.badge("No conditions recorded", color="gray",
                   help="The model predicts from the parameters alone. Enter conditions above, or add Ambient_C, "
-                       "Core_C, Voltage_V, Rated_V, Ripple_A, Rated_Ripple_A and Ripple_Hz columns to the file.")
+                       "Core_C, Voltage_V, Rated_V, Ripple_A, Rated_Ripple_A, Ripple_Hz and Rated_Temp_C columns to the "
+                       "file.")
         badges.append(("gray", "No conditions recorded"))
     for level, short, message in conditions.judgements(effective, limits):
         row.badge(short, color=BADGE_COLORS[level], help=message)
@@ -1699,8 +1652,7 @@ def render() -> None:
     if parameter_note:
         st.caption(parameter_note)
     with st.container(border=True):
-        heating_used = conditions.ripple_heating_used(original, planned.get(str(device)))
-        limits = _limit_inputs(str(device), measured, heating_used)
+        limits = _limit_inputs(str(device), measured)
     with st.container(border=True):
         condition_boxes, badges = _condition_inputs(str(device), conditions.latest(original),
                                                     conditions.latest(readings), limits)
@@ -1733,14 +1685,15 @@ def render() -> None:
             detail += f" With the recorded conditions: {_hours(recorded_last['RUL_median_h'])}."
             factor = conditions.aging_rule_factor(conditions.latest(original), planned[str(device)], limits)
             if factor is not None:
-                detail += (f" The wear-out Arrhenius law (Eₐ {limits[arrhenius.EA_WEAR_KEY]:.2f} eV on the core "
-                           f"temperature, cube of the voltage ratio) gives {_hours(recorded_last['RUL_median_h'] * factor)}"
-                           " if wear-out (capacitance, ESR, leakage) ends the life; where gas would end it first, the "
-                           "change is smaller, since gas follows the leakage current's lower activation energy.")
+                detail += (f" The temperature law alone (Arrhenius on the core temperature, faster above the rated "
+                           f"temperature, and the cube of the voltage ratio) gives "
+                           f"{_hours(recorded_last['RUL_median_h'] * factor)} if wear-out (capacitance, ESR, leakage) "
+                           "ends the life; where gas would end it first, the change is smaller.")
         metrics = [("Remaining useful life", _hours(last["RUL_median_h"]), delta),
                    ("80% range", f"{_compact(last['RUL_low_h'])}–{_compact(last['RUL_high_h'])} h", None),
                    ("Predicted end-of-life age", _hours(last["Hours"] + last["RUL_median_h"]), None),
-                   ("Overall health", f"{last['Overall_health_pct']:.0f}%", None)]
+                   ("Overall health", "<1%" if 0 < last["Overall_health_pct"] < 0.5
+                    else f"{last['Overall_health_pct']:.0f}%", None)]
         metrics_note = detail
         if pd.notna(last.get("Sudden_failure_chance", np.nan)):
             detail += (f" Chance its life ends in a sudden failure (open circuit, short, vent) rather than at a limit: "
@@ -1751,7 +1704,10 @@ def render() -> None:
                     f"“{trained['name']}”")
         helps = [detail, f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f} h. The true remaining life fell "
                          f"inside this range {coverage}.", None,
-                 f"The lowest parameter health. Limiting indicator: {last['Limiting_indicator']}."]
+                 "The share of the capacitor's whole life still ahead: remaining useful life ÷ predicted "
+                 "end-of-life age. Like them, it changes with the operating conditions. The parameter cards below "
+                 f"show how far each measured parameter has gone toward its limit (furthest: "
+                 f"{last['Limiting_indicator']})."]
         for column, (name, value, change), tip in zip(st.columns(4), metrics, helps):
             column.metric(name, value, change, delta_color="normal", help=tip)
         used_now = limit_used(readings, limits)[list(measured)].iloc[-1]
@@ -1761,26 +1717,13 @@ def render() -> None:
         if bool(last.get("Outside_training_range")):
             beyond = "what the model was trained on" if trained else "the simulated training capacitors"
             say("warning", f"Some readings go beyond {beyond}, so this prediction is an extrapolation.")
-        ambient_now = float(condition_values(readings)["ambient_temperature"].iloc[-1])
-        core_now = float(core_temperature(condition_values(readings), limits[HEATING_KEY])[-1])
-        rated = arrhenius.rated_core(limits[HEATING_KEY])
-        ambient_rule = np.isfinite(ambient_now) and ambient_now > RATED_TEMP_C
-        if ambient_rule:
-            head, rest = conditions.ambient_above_rating(ambient_now).split(". ", 1)
+        ambient_now, rated_now = (float(values[-1]) for values in rating_inputs(readings, limits))
+        if np.isfinite(ambient_now) and ambient_now > rated_now:
+            estimated = not np.isfinite(conditions.latest(readings).get("Ambient_C", np.nan))
+            head, rest = conditions.ambient_above_rating(ambient_now, rated_now, estimated).split(". ", 1)
             say("warning", f"**{head}.** {rest} The prediction assumes the capacitor keeps working there, which no "
                            "manufacturer promises, and real capacitors this hot often fail suddenly: treat the "
                            "remaining life as a best case.")
-        core_rule_larger = (float(arrhenius.above_rating(core_now, rated))
-                            > float(arrhenius.above_rating(-np.inf, rated, ambient_now)))
-        if np.isfinite(core_now) and core_now > rated and (not ambient_rule or core_rule_larger):
-            say("warning", f"**Core {core_now:.0f} °C is {core_now - rated:.0f} °C above the {rated:.0f} °C core of the "
-                           f"rated-life test** ({RATED_TEMP_C:.0f} °C ambient plus {limits[HEATING_KEY]:g} K of heating at "
-                           "the rated ripple current, which flows during the test). No datasheet life applies above the "
-                           "rating: the seal, the electrolyte and gas generation degrade faster there than the Arrhenius "
-                           "law alone predicts. The app therefore ages the capacitor twice as steeply above it (life "
-                           f"halves about every 5 °C), here {float(arrhenius.above_rating(core_now, rated)):.1f} times "
-                           "faster than the Arrhenius law alone. Real capacitors run this hot can still fail sooner, "
-                           "often suddenly: treat the remaining life as a best case.")
     health_cards = _health_card_data(readings, assessment, limits)
     _health_cards(health_cards)
 
@@ -1789,9 +1732,9 @@ def render() -> None:
                 help="Each dot is one measured reading, joined in time order. Orange dashed line: your limit. "
                      "With changed operating conditions, the gold dashed line estimates the history had the "
                      "capacitor always run at them: each measured state moves to the hour it would have been "
-                     "reached by the Arrhenius law (wear-out aging with your wear-out activation energy on the core "
-                     "temperature in kelvin, and the cube of the voltage ratio; gas from the leakage current with its "
-                     "own activation energy), and gas, pressure and expansion gains scale with how much faster gas "
+                     "reached by the same aging law the predictions use (Arrhenius on the core temperature, the further "
+                     "speed-up with the ambient above the rated temperature, and the cube of the voltage ratio; gas "
+                     "from the leakage current), and gas, pressure and expansion gains scale with how much faster gas "
                      "forms per unit of aging. Real capacitors follow these laws only approximately." + ZOOM_HELP)
     alternative = (conditions.alternative_history(original, planned[str(device)], limits)
                    if planned.get(str(device)) else None)
@@ -1872,7 +1815,7 @@ def render() -> None:
                                    "operating conditions, health, forecasts, remaining life) and a data check. They "
                                    "are built when you click.")
     view = PageView(source=label, fleet_metrics=fleet_metrics, fleet=fleet, fleet_note=fleet_note, device=str(device),
-                    parameter_note=parameter_note, limits=_limit_boxes(limits, measured, heating_used), conditions=condition_boxes,
+                    parameter_note=parameter_note, limits=_limit_boxes(limits, measured), conditions=condition_boxes,
                     badges=badges, messages=messages, metrics=metrics, metrics_note=metrics_note,
                     health_cards=health_cards, sections=sections,
                     model=f"{trained['name']} (trained on {trained.get('trained_on', 'your data')})" if trained

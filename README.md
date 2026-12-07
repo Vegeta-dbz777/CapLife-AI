@@ -34,23 +34,30 @@ The network reads, with every reading, core and ambient temperature, applied
 over rated voltage, ripple over rated ripple current and operating frequency,
 each with a "recorded" flag. The latest conditions are taken to continue, so
 the page can show remaining life under planned conditions ("Try different
-operating conditions from now on"), next to the Arrhenius aging rule applied to
-the current prediction (wear-out activation energy Eₐ, default 0.88 eV: about
-2.1× per 10 °C near the 105 °C rating and 2.7× near 40 °C; cube of the voltage
-ratio). Users set two activation energies for each capacitor series, wear-out
-(0.6–1.1 eV) and leakage current (0.2–0.45 eV, default 0.30 eV), next to the
-end-of-life limits. They also set the series' core heating at the rated ripple
-current (default 5 K, a typical datasheet figure for 105 °C capacitors): ripple
-heating grows with the square of ripple over rated ripple current (less at
-higher frequencies), and it is used to estimate the core temperature when the
-data has none and to move a recorded one when the ripple current is changed.
-Its box is greyed out when it cannot change anything: when the data records the
-core temperature (which already includes the ripple heating) and no ripple
-current or frequency change is planned, or when no ripple current is recorded.
-The simulated training capacitors heat by 12 K and record their core
-temperature. The page also judges the conditions: voltage above or near rating,
-ripple above or near rating, high temperature, and conditions outside the
-training range.
+operating conditions from now on").
+
+Temperature is handled in the background, with no settings to fill in. Each
+capacitor has a **rated temperature**, the datasheet's upper category
+temperature (an optional `Rated_Temp_C` column or the "Rated temperature" box;
+105 °C when not given). A datasheet's "105 °C, 5,000 h" is the temperature of
+the air around the capacitor, so the rule is judged by the ambient:
+
+- **Ambient at or below the rated temperature:** wear-out follows the Arrhenius
+  law on the core temperature (activation energy 0.88 eV: about 2× per 10 °C
+  near 105 °C and 2.7× near 40 °C), times the cube of applied over rated
+  voltage. Gas generation follows leakage current's own Arrhenius law (0.30 eV).
+- **Ambient above the rated temperature:** the capacitor is outside its
+  specification, and aging speeds up a further 2× for every 5 °C of ambient over
+  the rating (2× at 110 °C, 4× at 115 °C, 16× at 125 °C for a 105 °C part). The
+  page warns, with the speed-up, and treats the remaining life as a best case.
+
+When the ambient is not recorded it is estimated as the core temperature less
+its ripple heating; when the core is not recorded it is estimated as the
+ambient plus ripple heating (5 K at the rated ripple current, growing with the
+square of ripple over rated ripple, less at higher frequencies). The page also
+judges the conditions: voltage above or near rating, ripple above or near
+rating, ambient above or within 10 °C of the rated temperature, and conditions
+outside the training range.
 
 The network was trained with parameters and conditions hidden at random, and
 each parameter carries a "measured" flag, so one model predicts from any
@@ -63,23 +70,10 @@ The network was trained on 57,600 capacitors from a physics-inspired simulator
 (`caplife/six_sim.py`, ambient 40–105 °C): wear-out (electrolyte loss) follows the
 Arrhenius equation, AF = exp(Eₐ/k_B · (1/T_ref − 1/T)) with T in kelvin and
 T_ref = 105 °C, times the cube of applied over rated voltage, and lowers
-capacitance and raises ESR and leakage. Above the rating, where no datasheet
-life applies (seal, electrolyte vapour pressure and gas degrade faster than the
-Arrhenius law alone predicts), wear-out speeds up a further 2× per 10 °C of core
-temperature, so life halves about every 5 °C there; this is a conservative
-engineering assumption, and the page warns when the core runs above the rating.
-A datasheet's "105 °C, 5,000 h" is the *ambient* of its endurance test, run with the
-rated ripple current flowing, so the rule starts at the core that test reaches:
-105 °C plus the series' core heating at rated ripple (110 °C with the default 5 K).
-Since the core temperature is hard to measure and the ambient is what most users
-record, an **ambient above 105 °C** (outside any datasheet's specification) gets a far
-steeper rule: a further 2× for every 5 °C of ambient above 105 °C on top of Arrhenius
-(4× at 115 °C, 16× at 125 °C); whichever of the two rules gives more applies. The page
-warns, with the speed-up, whenever the ambient is above the rating. The simulated
-training capacitors run at ambients up to 105 °C, so this rule does not change them.
-The network needed no retraining for it: the simulator and the network's aging
-clock use the same law, and on 400 new simulated capacitors 77% of true lives fell
-inside the 80% range, with a median error of 8.2% (the same as with Arrhenius alone). Ripple current heats the core (less at
+capacitance and raises ESR and leakage. The simulated capacitors are 105 °C
+parts run at ambients up to 105 °C, so the above-rating speed-up never applies
+to them; the simulator and the network's aging clock use the same law, so the
+network needed no retraining for it. Ripple current heats the core (less at
 higher operating frequencies); half of the capacitors change operating conditions
 part-way through life; leakage current, which rises with temperature by its own
 Arrhenius law (reference 25 °C), generates hydrogen by Faraday's law, and retained
@@ -148,7 +142,11 @@ first reading: measured readings, then the forecast.
 Aging damage is treated as lasting: health and end of life use the worst level a
 parameter has held (three consecutive readings), and the network sees earlier
 readings cleaned with their neighbours, so one faulty reading affects only its own
-prediction. Status: Good above 70% health, Watch from 40%, Critical below.
+prediction. **Overall health** is the share of the capacitor's whole life still
+ahead: remaining useful life ÷ (age + remaining useful life), 0% at end of life. It
+therefore changes with the operating conditions, like remaining life and end of
+life; before a remaining life can be predicted it is the lowest parameter health.
+Status: Good above 70% health, Watch from 40%, Critical below.
 These figures hold for the simulator only: the coefficients are illustrative.
 On real capacitors from three public aging studies the built-in model was not
 reliable: in the fast overstress tests real capacitors lost capacitance faster than

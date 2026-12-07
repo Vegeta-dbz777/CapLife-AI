@@ -71,7 +71,9 @@ def test_stress_notes_judge_voltage_ripple_and_temperature():
     levels = [level for level, _ in notes]
     assert levels[0] == "error" and "above rating" in notes[0][1]
     assert levels[1] == "info"
-    assert levels[2] == "error" and "112 °C" in notes[2][1]
+    assert levels[2] == "info" and "112 °C" in notes[2][1]  # the core is shown
+    # No ambient recorded: 112 °C core less 1.25 K ripple heating is about 111 °C, above the 105 °C rating.
+    assert levels[3] == "error" and "above the 105 °C rated temperature" in notes[3][1]
 
 
 def test_model_predicts_shorter_life_under_harsher_planned_conditions():
@@ -118,7 +120,8 @@ def test_changed_conditions_reach_the_assessment_of_that_capacitor_only():
 
 def test_judgements_have_short_labels_for_badges():
     found = conditions.judgements(pd.Series({"Voltage_V": 24.5, "Rated_V": 25.0, "Core_C": 70.0}))
-    assert [(level, short) for level, short, _ in found] == [("warning", "Voltage 98% of rated"), ("info", "Core 70 °C")]
+    assert [(level, short) for level, short, _ in found] == [("warning", "Voltage 98% of rated"), ("info", "Core 70 °C"),
+                                                             ("info", "Ambient 70 °C (est.)")]
 
 
 def test_alternative_history_matches_the_simulator_had_it_always_run_cooler():
@@ -205,24 +208,19 @@ def test_planned_ambient_moves_a_recorded_core_when_no_ambient_was_recorded():
     readings = pd.DataFrame([recorded.to_dict()] * 3).assign(Hours=[0.0, 500.0, 1000.0])
     changed = conditions.with_planned(readings, {"Ambient_C": 97.0}, {HEATING_KEY: 12.0})
     assert np.isclose(changed["Core_C"].iloc[-1], 100.0) and (changed["Core_C"].iloc[:-1] == 80.0).all()
-    assert conditions.ripple_heating_used(readings, {"Ambient_C": 97.0})  # the setting sets the ambient it ran in
     # Without any ripple record, the recorded core is taken as the ambient it ran in.
     bare = recorded.drop(["Ripple_A", "Rated_Ripple_A", "Ripple_Hz"])
     assert np.isclose(conditions.planned_core(bare, {"Ambient_C": 90.0}), 90.0)
 
 
-def test_core_heating_setting_is_used_only_where_it_can_change_a_core_temperature():
-    readings = pd.DataFrame({"Hours": [0.0, 500.0, 1000.0], "Ambient_C": 95.0, "Core_C": 98.0, "Voltage_V": 40.0,
-                             "Rated_V": 50.0, "Ripple_A": 1.0, "Rated_Ripple_A": 2.0, "Ripple_Hz": 120.0})
-    assert not conditions.ripple_heating_used(readings)  # a recorded core already includes the ripple heating
-    assert not conditions.ripple_heating_used(readings, {"Ambient_C": 85.0, "Voltage_V": 30.0})
-    assert conditions.ripple_heating_used(readings, {"Ripple_A": 2.0})  # moves the recorded core
-    assert conditions.ripple_heating_used(readings, {"Ripple_Hz": 10_000.0})
-    estimated = readings.drop(columns="Core_C")
-    assert conditions.ripple_heating_used(estimated)  # core estimated from ambient plus ripple heating
-    assert not conditions.ripple_heating_used(estimated.drop(columns="Ripple_A"))  # no ripple, nothing to heat
-    assert not conditions.ripple_heating_used(estimated.assign(Ripple_A=0.0))
-    assert conditions.ripple_heating_used(estimated.drop(columns="Ripple_A"), {"Ripple_A": 1.0})
+def test_ambient_is_estimated_from_the_core_when_not_recorded():
+    assert conditions.ambient_estimate(pd.Series({"Ambient_C": 60.0, "Core_C": 90.0})) == (60.0, False)
+    # Core less its ripple heating: 5 K at the rated ripple current and 120 Hz.
+    ambient, estimated = conditions.ambient_estimate(pd.Series({"Core_C": 90.0, "Ripple_A": 2.0, "Rated_Ripple_A": 2.0,
+                                                                "Ripple_Hz": 120.0}))
+    assert np.isclose(ambient, 85.0) and estimated
+    assert conditions.ambient_estimate(pd.Series({"Core_C": 90.0})) == (90.0, True)  # no ripple record: the core
+    assert not np.isfinite(conditions.ambient_estimate(pd.Series({"Voltage_V": 10.0}))[0])
 
 
 def test_planned_conditions_above_the_rating_shorten_life_twice_as_steeply():
@@ -233,19 +231,19 @@ def test_planned_conditions_above_the_rating_shorten_life_twice_as_steeply():
     # A 125 °C ambient is 20 °C above the 105 °C rating, outside the specification: a further 2 ** (20 / 5) = 16
     # times shorter than Arrhenius alone (more than the core rule's 2 ** 1.8 for its 128 °C core).
     assert np.isclose(to_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)) / 16)
-    message = next(m for level, _, m in conditions.judgements(pd.Series({"Core_C": 128.0})) if level == "error")
-    assert "No datasheet life applies above the rating" in message and "110 °C core of the rated-life test" in message
-    # With 12 K of heating the rated-test core is 117 °C: a 112 °C core is close to it but not above.
-    levels = {short: level for level, short, _ in conditions.judgements(pd.Series({"Core_C": 112.0}),
-                                                                         {"ripple_heating_k": 12.0})}
-    assert levels["Core 112 °C"] == "warning"
+    # A 125 °C-rated part in that 125 °C ambient is within its rating: the Arrhenius law alone.
+    rated_125 = conditions.aging_rule_factor(recorded, {"Ambient_C": 125.0, "Rated_Temp_C": 125.0})
+    assert np.isclose(rated_125, float(arrhenius.acceleration(78.0, 0.88, 128.0)))
 
 
 def test_an_ambient_above_the_rating_is_flagged_as_outside_the_datasheet():
-    found = conditions.judgements(pd.Series({"Ambient_C": 110.0, "Core_C": 113.0}), {"ripple_heating_k": 12.0})
+    found = conditions.judgements(pd.Series({"Ambient_C": 110.0, "Core_C": 113.0}))
     ambient = [(level, message) for level, short, message in found if short == "Ambient 110 °C"]
     assert ambient and ambient[0][0] == "error" and "outside the part's specification" in ambient[0][1]
-    # The core is below its 117 °C rated-test core, so only the ambient is an error.
-    assert {short: level for level, short, _ in found}["Core 113 °C"] == "warning"
-    assert not any(short.startswith("Ambient") for _, short, _ in
-                   conditions.judgements(pd.Series({"Ambient_C": 100.0, "Core_C": 105.0})))
+    assert "2.0 times faster" in ambient[0][1]
+    # The ambient is judged, not the core, which is shown for information.
+    assert {short: level for level, short, _ in found}["Core 113 °C"] == "info"
+    levels = lambda values: {short: level for level, short, _ in conditions.judgements(pd.Series(values))}
+    assert levels({"Ambient_C": 100.0, "Core_C": 105.0})["Ambient 100 °C"] == "warning"  # within 10 °C of the rating
+    assert levels({"Ambient_C": 80.0})["Ambient 80 °C"] == "info"
+    assert levels({"Ambient_C": 118.0, "Rated_Temp_C": 125.0})["Ambient 118 °C"] == "warning"  # a 125 °C part
