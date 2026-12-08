@@ -28,6 +28,7 @@ CONTEXT = (
     ("Rated_Ripple_A", "Rated ripple current", "A"),
     ("Ripple_Hz", "Operating (ripple) frequency", "Hz"),
     ("Rated_Temp_C", "Rated temperature", "°C"),
+    ("Rated_Life_h", "Rated life (datasheet hours at the rated temperature)", "h"),
     ("ESR_Test_Hz", "ESR measurement frequency", "Hz"),
     ("ESR_Test_Temp_C", "ESR measurement temperature", "°C"),
 )

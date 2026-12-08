@@ -24,6 +24,7 @@ PLANNED_INPUTS = (
     ("Rated_Temp_C", "Rated temperature", "°C", 5.0),
     ("Rated_V", "Rated voltage", "V", 1.0),
     ("Rated_Ripple_A", "Rated ripple current", "A", 0.05),
+    ("Rated_Life_h", "Rated life", "h", 1000.0),
 )
 PLANNED_ROW = 4  # boxes per row on the page
 
@@ -125,13 +126,18 @@ def _wear(core: float, values: pd.Series | dict, limits: dict | None) -> float:
                                              ambient_estimate(values, limits)[0], rated_temperature(values)))
 
 
-def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = None) -> float | None:
-    """How much longer remaining life is under planned conditions by the Arrhenius aging law.
+def _rated_life(values: pd.Series | dict) -> float:
+    life = float(values.get("Rated_Life_h", np.nan))
+    return life if np.isfinite(life) and life > 0 else np.nan
 
-    Wear-out aging runs at the Arrhenius factor exp(Ea / k_B (1/T_before - 1/T_after)) of the core
-    temperature in kelvin, with the wear-out activation energy (default 0.88 eV), times the extra speed-up
-    with the ambient above the rated temperature (see ``caplife.arrhenius``), and with the cube of applied
-    over rated voltage (used only when both are known before and after). None when no temperature is known.
+
+def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = None) -> float | None:
+    """How much longer remaining life is under planned conditions by the aging law (``arrhenius.wear_rate``).
+
+    Wear-out aging runs at the Arrhenius factor of the core temperature in kelvin, with the wear-out activation
+    energy (default 0.72 eV), times the extra speed-up with the ambient above the rated temperature, times
+    (V / V_rated)^2 (used only when both are known before and after), scaled by the rated life. None when no
+    temperature is known.
     """
     after = {**recorded.to_dict(), **{key: value for key, value in planned.items() if value is not None}}
     core_after = planned_core(recorded, planned, limits)
@@ -141,13 +147,18 @@ def aging_rule_factor(recorded: pd.Series, planned: dict, limits: dict | None = 
     before_c, after_c = _core_estimate(recorded, heating_k), _core_estimate(after, heating_k)
     if not (np.isfinite(before_c) and np.isfinite(after_c)):
         return None
-    factor = _wear(before_c, recorded, limits) / _wear(after_c, after, limits)
     ratio = lambda values: values.get("Voltage_V", np.nan) / values.get("Rated_V", np.nan)
     with np.errstate(divide="ignore", invalid="ignore"):
         v_before, v_after = ratio(recorded), ratio(after)
-    if np.isfinite(v_before) and np.isfinite(v_after) and v_before > 0 and v_after > 0:
-        factor *= (v_before / v_after) ** 3
-    return float(factor)
+    if not (np.isfinite(v_before) and np.isfinite(v_after) and v_before > 0 and v_after > 0):
+        v_before = v_after = 1.0
+
+    def rate(core, values, v):
+        return (_wear(core, values, limits) * float(arrhenius.voltage_factor(v))
+                * float(arrhenius.life_factor(_rated_life(values), rated_temperature(values),
+                                              full_limits(limits)[arrhenius.EA_WEAR_KEY])))
+
+    return float(rate(before_c, recorded, v_before) / rate(after_c, after, v_after))
 
 
 GAS_SIGNALS = {"H2_Generated_mL_STP": 0.0, "Pressure_Abs_kPa": None, "Case_Expansion_um": 0.0}
@@ -156,17 +167,17 @@ GAS_SIGNALS = {"H2_Generated_mL_STP": 0.0, "Pressure_Abs_kPa": None, "Case_Expan
 def _rates(values: pd.DataFrame, use_voltage: bool, limits: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Wear-out aging and gas-generation rates (relative) for rows of conditions in user units.
 
-    Both follow the Arrhenius equation in kelvin, each with its own activation energy: wear-out (relative to
-    the 105 °C rating) grows with the cube of applied over rated voltage; gas comes from the leakage current
-    (relative to 25 °C), which grows with the voltage.
+    Both follow the same Arrhenius factor in kelvin (relative to a 105 °C core) and rated-life scaling: wear-out
+    grows with the square of applied over rated voltage, gas generation with the voltage ratio itself.
     """
     limits = full_limits(limits)
     core = values.apply(_core_estimate, axis=1, heating_k=limits[HEATING_KEY]).to_numpy(dtype=float)
     ratio = (values["Voltage_V"] / values["Rated_V"]).to_numpy(dtype=float) if use_voltage else np.ones(len(values))
     ambient = np.array([ambient_estimate(row, limits)[0] for _, row in values.iterrows()])
     rated = np.array([rated_temperature(row) for _, row in values.iterrows()])
-    return (arrhenius.wear_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY], ambient, rated),
-            arrhenius.leakage_factor(core, limits[arrhenius.EA_LEAKAGE_KEY]) * ratio)
+    life = np.array([_rated_life(row) for _, row in values.iterrows()])
+    return (arrhenius.wear_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY], ambient, rated, life),
+            arrhenius.gas_rate(core, ratio, limits[arrhenius.EA_WEAR_KEY], ambient, rated, life))
 
 
 def alternative_history(readings: pd.DataFrame, planned: dict, limits: dict | None = None) -> pd.DataFrame | None:

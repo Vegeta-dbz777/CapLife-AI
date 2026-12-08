@@ -71,6 +71,9 @@ ALIASES = {
     "Rated_Temp_C": ("Rated_Temp_C", "Rated temperature (C)", "Rated temperature", "Rated temp (C)", "Rated temp",
                      "T_rated", "Upper category temperature (C)", "Upper category temperature",
                      "Category temperature (C)", "Max operating temperature (C)"),
+    "Rated_Life_h": ("Rated_Life_h", "Rated life (h)", "Rated life", "Rated lifetime (h)", "Rated lifetime",
+                     "Endurance (h)", "Endurance", "Load life (h)", "Load life", "Useful life (h)", "Lifetime (h)",
+                     "Life (h)", "L0 (h)"),
     # Optional: the age at which a capacitor actually failed, when known, in the same unit as the time column.
     "Actual_failure_h": ("Actual_failure_h", "Actual failure (h)", "Actual failure", "Actual failure age (h)",
                          "Actual failure age", "Failure age (h)", "Failure age", "Failed at (h)", "Failed at",

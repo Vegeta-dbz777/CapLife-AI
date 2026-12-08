@@ -8,15 +8,21 @@ illustration and none is calibrated against a real capacitor series:
   with T in kelvin (``caplife.arrhenius``), and each process has its own activation
   energy, drawn per capacitor:
   * wear-out (electrolyte loss and the oxide degradation with it) lowers capacitance
-    and raises ESR and leakage current; it runs at the Arrhenius factor relative to the
-    105 °C rating (Ea 0.6-1.1 eV) times the cube of applied over rated voltage;
-  * leakage current at the operating core temperature, relative to its 25 °C value
-    (Ea 0.2-0.45 eV), drives hydrogen generation and so internal pressure and case
-    expansion.
+    and raises ESR and leakage current; it runs at the Arrhenius factor relative to a
+    105 °C core (Ea 0.6-0.85 eV, about 2x per 10 °C) times (V / V_rated)^2, scaled by the
+    capacitor's datasheet rated life (1,000-15,000 h series);
+  * gas: the leakage current generates hydrogen, and so internal pressure and case
+    expansion, at a rate that follows the same Arrhenius factor as wear-out (and the voltage
+    ratio), so a temperature change scales both ways life ends alike.
+  The app caps total life at about 15 years on top (``arrhenius.LIFE_LIMIT_H``); the simulated
+  capacitors carry no cap, so the networks learn the Arrhenius law alone.
   Inspections are made at 25 °C, so readings carry no temperature effect of their own.
   Ripple current heats the core by about 12 K at the rated ripple current; at higher
   operating frequencies ESR is lower, so the same current heats less (up to 1.4 times
   the rated current for the same heating at 10 kHz and above).
+- Each capacitor's life is anchored on its datasheet: at the rated temperature, rated
+  voltage and rated ripple current about 9 in 10 capacitors outlast their rated life
+  (the datasheet endurance test), and the typical one lasts about 1.5 times as long.
 - Each capacitor has its own rated voltage, rated ripple current, operating
   frequency, ambient temperature, applied voltage and ripple current, and half
   of the capacitors move to new operating conditions part-way through life, at
@@ -85,13 +91,21 @@ def random_limits(rng: np.random.Generator) -> dict:
 ATMOSPHERE_KPA = 101.325
 FARADAY_ML_PER_AS = 0.116  # mL of H2 at 0 °C and 1 atm per ampere-second
 MEASUREMENT_TEMP_K = 298.15
-H2_EFFICIENCY = 0.0005  # median fraction of leakage charge that generates H2 (about 13% of capacitors end by gas)
+H2_EFFICIENCY = 0.003  # median fraction of leakage charge that generates H2 (about 1 in 8 capacitors end by gas)
 EXPANSION_NOISE_UM = 0.25  # standard deviation of a precise laser displacement measurement
 NOISE = {"Capacitance_uF": 0.003, "ESR_ohm": 0.015, "Leakage_uA": 0.03, "H2_Generated_mL_STP": 0.02}
 
 
 CONDITION_COLUMNS = ("Ambient_C", "Core_C", "Voltage_V", "Rated_V", "Ripple_A", "Rated_Ripple_A", "Ripple_Hz",
-                     "Rated_Temp_C")
+                     "Rated_Temp_C", "Rated_Life_h")
+# Datasheet rated lives of the simulated series (h at 105 °C, rated voltage and rated ripple current).
+RATED_LIVES_H = (1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 8000.0, 10000.0, 12000.0, 15000.0)
+# Hours for the electrolyte-loss coordinate to reach 1 at rate 1, per hour of rated life: with the default limits
+# about 9 in 10 capacitors outlast their rated life on the datasheet endurance test (rated ripple, so a hotter core).
+LIFE_TO_TAU = 2.2
+TAU_SPREAD = 0.2  # capacitor-to-capacitor spread of the wear-out speed within a series (log standard deviation)
+# Gas generation at a 105 °C core relative to the 25 °C leakage current (the leakage current's own temperature law).
+GAS_AT_105 = float(arrhenius.leakage_factor(arrhenius.WEAR_REFERENCE_C))
 RATED_VOLTAGES = (16.0, 25.0, 35.0, 50.0, 63.0, 100.0, 160.0, 250.0, 400.0, 450.0)
 RATED_TEMP_C = arrhenius.DEFAULT_RATED_TEMP_C  # used where a capacitor's rated temperature is not given
 CHANGE_SHARE = 0.5  # share of capacitors whose operating conditions change part-way through life
@@ -119,10 +133,17 @@ def ripple_heating(ripple_ratio, hz, heating_k=SIMULATED_RIPPLE_HEATING_K):
 
 
 def operating_stress(ambient_c, voltage_ratio, ripple_ratio, hz, ea_ev=arrhenius.DEFAULT_EA_WEAR_EV):
-    """Core temperature and wear-out aging rate (Arrhenius, 1 at a 105 °C core and rated voltage; the simulated
-    capacitors are rated 105 °C and run at ambients up to it)."""
+    """Core temperature and thermal wear-out speed (Arrhenius times the voltage factor, 1 at a 105 °C core and
+    rated voltage; the simulated capacitors are rated 105 °C and run at ambients up to it). The rated life comes on
+    top (``_device``)."""
     core = np.asarray(ambient_c, dtype=float) + ripple_heating(ripple_ratio, hz)
-    return core, arrhenius.wear_rate(core, voltage_ratio, ea_ev, ambient_c, RATED_TEMP_C)
+    return core, (arrhenius.wear_acceleration(core, ea_ev, ambient_c, RATED_TEMP_C)
+                  * arrhenius.voltage_factor(voltage_ratio))
+
+
+def _tau(acceleration: float, tau_rated: float) -> float:
+    """Hours for the electrolyte-loss coordinate to reach 1 at ``acceleration`` (``tau_rated`` at a 105 °C core)."""
+    return tau_rated / acceleration
 
 
 def _operating(rng: np.random.Generator) -> tuple[float, float, float]:
@@ -134,16 +155,17 @@ def _device(rng: np.random.Generator) -> dict:
     ambient, voltage, ripple = _operating(rng)
     hz = 120.0 if rng.random() < 0.45 else float(np.exp(rng.uniform(np.log(1e3), np.log(1e5))))
     ea_wear = rng.uniform(*arrhenius.EA_WEAR_RANGE_EV)
-    ea_leakage = rng.uniform(*arrhenius.EA_LEAKAGE_RANGE_EV)
     core, acceleration = (float(v) for v in operating_stress(ambient, voltage, ripple, hz, ea_wear))
-    # Hours for the electrolyte-loss coordinate to reach 1 at rated conditions.
-    tau_rated = 4000 * rng.lognormal(0, 0.25)
+    # Hours for the electrolyte-loss coordinate to reach 1 at a 105 °C core and rated voltage, from the datasheet.
+    rated_life = float(rng.choice(RATED_LIVES_H))
+    tau_rated = rated_life * LIFE_TO_TAU * rng.lognormal(0, TAU_SPREAD)
     device = {
         "ambient_C": ambient, "ripple_ratio": ripple, "voltage_ratio": voltage, "core_C": core,
         "ripple_Hz": hz, "rated_V": float(rng.choice(RATED_VOLTAGES)),
         "rated_ripple_A": float(rng.lognormal(np.log(1.5), 0.5)),
-        "tau_h": tau_rated / acceleration, "change_h": np.inf,
-        "ea_wear_ev": ea_wear, "ea_leakage_ev": ea_leakage,
+        "tau_h": _tau(acceleration, tau_rated), "change_h": np.inf, "rated_life_h": rated_life,
+        "tau_rated_h": tau_rated,
+        "ea_wear_ev": ea_wear,
     }
     if rng.random() < CHANGE_SHARE:
         ambient2, voltage2, ripple2 = _operating(rng)
@@ -151,7 +173,8 @@ def _device(rng: np.random.Generator) -> dict:
         # On the 0.1 h grid inspections are recorded on, so the inspection at the change records the new ones.
         change_h = math.ceil(rng.uniform(0.15, 0.7) * device["tau_h"] * 10) / 10
         device.update(change_h=change_h, ambient2_C=ambient2,
-                      voltage2_ratio=voltage2, ripple2_ratio=ripple2, core2_C=core2, tau2_h=tau_rated / acceleration2)
+                      voltage2_ratio=voltage2, ripple2_ratio=ripple2, core2_C=core2,
+                      tau2_h=_tau(acceleration2, tau_rated))
     else:
         device.update(ambient2_C=ambient, voltage2_ratio=voltage, ripple2_ratio=ripple, core2_C=core,
                       tau2_h=device["tau_h"])
@@ -180,7 +203,9 @@ def conditions_at(device: dict, hours: np.ndarray) -> dict[str, np.ndarray]:
             "Voltage_V": voltage * device["rated_V"], "Rated_V": np.full(later.shape, device["rated_V"]),
             "Ripple_A": ripple * device["rated_ripple_A"],
             "Rated_Ripple_A": np.full(later.shape, device["rated_ripple_A"]),
-            "Ripple_Hz": np.full(later.shape, device["ripple_Hz"]), "Rated_Temp_C": np.full(later.shape, RATED_TEMP_C),
+            "Ripple_Hz": np.full(later.shape, device["ripple_Hz"]),
+            "Rated_Temp_C": np.full(later.shape, device.get("rated_temp_c", RATED_TEMP_C)),
+            "Rated_Life_h": np.full(later.shape, device.get("rated_life_h", np.nan)),
             "voltage_ratio": voltage}
 
 
@@ -192,9 +217,12 @@ def _state(device: dict, hours: np.ndarray) -> dict[str, np.ndarray]:
     capacitance = device["capacitance_uF"] * (1 - 0.2 * (device["c_rate"] * loss) ** device["c_shape"])
     esr = device["esr_ohm"] * (1 + device["esr_gain"] * loss ** 2 / (1 - 0.3 * np.minimum(loss, 2.5)))
     leakage = device["leakage_uA"] * (1 + 3 * device["leak_gain"] * loss ** 2)
-    # Leakage at the operating core temperature (Arrhenius, relative to 25 °C) drives gas generation.
-    operating_leakage_a = (leakage * 1e-6 * arrhenius.leakage_factor(conditions["Core_C"], device["ea_leakage_ev"])
-                           * conditions["voltage_ratio"])
+    # The leakage current drives gas generation, which speeds up with the core temperature by the same Arrhenius
+    # factor as wear-out (sized at a 105 °C core by the leakage current's own temperature law).
+    operating_leakage_a = (leakage * 1e-6 * GAS_AT_105
+                           * arrhenius.gas_rate(conditions["Core_C"], conditions["voltage_ratio"], device["ea_wear_ev"],
+                                                conditions["Ambient_C"], conditions["Rated_Temp_C"],
+                                                device["rated_life_h"]))
     rate_ml_per_h = FARADAY_ML_PER_AS * operating_leakage_a * 3600 * device["h2_efficiency"]
     h2 = np.concatenate([[0.0], np.cumsum(np.diff(hours) * (rate_ml_per_h[1:] + rate_ml_per_h[:-1]) / 2)])
     retained = h2 * device["retained_fraction"]
@@ -289,6 +317,7 @@ def simulate_device(rng: np.random.Generator, cap_id: str, fine_step_h: float = 
     frame["Rated_Ripple_A"] = np.round(conditions["Rated_Ripple_A"], 3)
     frame["Ripple_Hz"] = np.round(conditions["Ripple_Hz"], 0)
     frame["Rated_Temp_C"] = conditions["Rated_Temp_C"]
+    frame["Rated_Life_h"] = conditions["Rated_Life_h"]
     frame.loc[0, "H2_Generated_mL_STP"] = 0.0
     frame.loc[0, "Case_Expansion_um"] = 0.0
     frame["H2_Generated_mL_STP"] = frame["H2_Generated_mL_STP"].clip(lower=0).cummax()
