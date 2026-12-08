@@ -125,9 +125,12 @@ def _model() -> SixRULModel:
 GOOD_HEALTH_PCT, WATCH_HEALTH_PCT = 70, 40
 
 
+END_OF_LIFE = "End of life"  # the latest reading already meets an end-of-life limit
+
+
 def _status(health: float, reached: bool) -> str:
     if reached:
-        return "End of life"
+        return END_OF_LIFE
     return "Good" if health >= GOOD_HEALTH_PCT else "Watch" if health >= WATCH_HEALTH_PCT else "Critical"
 
 
@@ -1604,13 +1607,16 @@ def render() -> None:
     st.subheader("Fleet overview",
                  help=f"{label}. Each capacitor is assessed against its own end-of-life limits and operating "
                       "conditions, set under Capacitor detail.")
-    shortest = fleet.loc[fleet["Status"].ne(FAILED), PROBABLE_LIFE].min()
-    failed = int(fleet["Status"].eq(FAILED).sum())
+    # Failed: an actual failure age in the file, or a latest reading that already meets a limit.
+    out_of_service = fleet["Status"].isin([FAILED, END_OF_LIFE])
+    shortest = fleet.loc[~out_of_service, PROBABLE_LIFE].min()
+    failed = int(out_of_service.sum())
     fleet_metrics = [("Capacitors", f"{len(fleet)}"), ("Still Running", f"{len(fleet) - failed}"),
                      ("Failed", f"{failed}"), ("Shortest Life Left", _hours(shortest))]
-    tips = {"Still Running": "Capacitors still in service: those without an actual failure age in the file.",
-            "Failed": "Capacitors that have already failed: those with an actual failure age in the file "
-                      "(column Actual_failure_h).",
+    tips = {"Still Running": "Capacitors still in service: no actual failure age in the file and no end-of-life "
+                             "limit met by the latest reading.",
+            "Failed": "Capacitors that have already failed: an actual failure age in the file (column "
+                      "Actual_failure_h), or a latest reading that already meets an end-of-life limit.",
             "Shortest Life Left": "The shortest predicted remaining life (median) among the capacitors still "
                                        "running."}
     checked = fleet.get("Actual Failure vs 80% Range", pd.Series(dtype=str))
