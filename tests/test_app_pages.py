@@ -99,12 +99,12 @@ def test_monitor_pdf_report_is_the_page_as_shown():
     device = app.selectbox(key="caplife_six_device").value
     app.number_input(key=f"caplife_six_limit_{device}_ESR_ohm").set_value(150.0).run()
     recorded = app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").value
-    app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(recorded + 15).run()
+    app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(recorded + 5).run()
     assert not app.exception, app.exception
     view = app.session_state[page.REPORT_VIEW]
     assert ("ESR rise (%)", "150.00", True) in view.limits
     ambient = next(box for box in view.conditions if box[0].startswith("Ambient"))
-    assert ambient[1] == f"{recorded + 15:,.2f}" and ambient[2] == f"{recorded:,.2f}"
+    assert ambient[1] == f"{recorded + 5:,.2f}" and ambient[2] == f"{recorded:,.2f}"
     assert ("violet", "Changed conditions in use") in view.badges
     titles = [section.title for section in view.sections]
     assert titles == ["Six-parameter history", "Predicted parameter trends to end of life",
@@ -195,8 +195,9 @@ def test_monitor_warns_when_the_ambient_runs_above_the_rating():
 
 
 def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():
-    """+10 °C ambient below the rating: the predicted end-of-life age moves by exactly the Arrhenius factor (as if the
-    capacitor had always run there), remaining life is that age less its age, and health follows from them."""
+    """+10 °C ambient below the rating: by the aging law the predicted end-of-life age moves by the Arrhenius factor (as
+    if the capacitor had always run there), weighed with the datasheet's own figure where it is given; remaining life
+    is that age less its age, and health follows from them."""
     from caplife import arrhenius
     app = open_workspace("Monitor and Predict")
     upload_example(app)
@@ -216,11 +217,18 @@ def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():
     detail = next(m for m in app.metric if m.label == "Remaining useful life").help
     factor = float(detail.split("its whole life is ")[1].split("×")[0])
     assert abs(factor - 0.5) < 0.08  # about 2x per 10 °C
-    shown = float(detail.split("moves from ")[1].split(" to ")[1].split(" h")[0].replace(",", ""))
-    assert abs(end_after - shown) <= 1  # the explanation gives the card's own number
+    number = lambda text: float(text.split(" h")[0].replace(",", ""))
+    by_law = number(detail.split("moves from ")[1].split(" to ")[1])
     # The example's core temperature varied a little between readings, so its past hours convert at slightly
     # different rates than the latest conditions: close to, not exactly, the factor times the recorded age.
-    assert abs(end_after - end_before * factor) <= 0.02 * end_before
+    assert abs(by_law - end_before * factor) <= 0.02 * end_before
+    if "Weighed with it" in detail:
+        # The datasheet's own figure, carried to these conditions, pulls the end-of-life age toward it.
+        low, high = (number(part) for part in detail.split("The datasheet gives ")[1].split(" at your")[0].split(" – "))
+        assert abs(end_after - number(detail.split("the predicted end-of-life age is ")[1])) <= 1
+        assert min(by_law, low) - 1 <= end_after <= max(by_law, high) + 1
+    else:
+        assert abs(end_after - by_law) <= 1  # the explanation gives the card's own number
     assert abs(life_after - (end_after - age)) <= 1
     health = float(metric(app, "Overall health").rstrip("%"))
     assert abs(health - 100 * life_after / end_after) <= 0.5 + 1e-9

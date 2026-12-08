@@ -79,7 +79,7 @@ CONDITION_LABELS = {"core_temperature": "Core temperature", "ambient_temperature
                     "voltage_ratio": "Applied / rated voltage", "ripple_ratio": "Ripple / rated ripple current",
                     "frequency": "Operating frequency"}
 # The ranges the simulated training capacitors cover, in the units shown to users.
-CONDITION_TRAINING_RANGES = {"core_temperature": (40.0, 125.0), "ambient_temperature": (40.0, 105.0),
+CONDITION_TRAINING_RANGES = {"core_temperature": (40.0, 114.0), "ambient_temperature": (40.0, 105.0),
                              "voltage_ratio": (0.5, 1.0), "ripple_ratio": (0.2, 1.3), "frequency": (100.0, 100_000.0)}
 # The networks read the conditions as three groups, each recorded or not: temperature (core, or ambient plus
 # ripple heating), voltage (applied over rated) and the datasheet rated life.
@@ -1059,6 +1059,10 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
 
 class SixRULModel:
     """Loaded models plus the health, remaining-life and trend calculations the app shows."""
+
+    # Its simulated capacitors all last 1.0-1.15 times their rated life on the datasheet test, so its what-if
+    # predictions are weighed with the datasheet (``operating_conditions.datasheet_anchor``).
+    datasheet_prior = True
 
     def __init__(self, artifact_dir: Path):
         self.metadata = json.loads((artifact_dir / "metadata.json").read_text(encoding="utf-8"))

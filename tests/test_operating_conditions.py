@@ -93,7 +93,7 @@ def test_model_predicts_shorter_life_under_harsher_planned_conditions():
 def test_a_temperature_change_below_the_rating_scales_remaining_life_by_exactly_the_arrhenius_factor():
     # Whichever way the life would end (wear-out or gas), as long as the age limit does not cap it.
     model = SixRULModel(ARTIFACT)
-    measurements, _ = simulate_fleet(12, seed=41)
+    measurements, _ = simulate_fleet(24, seed=41)
     checked = 0
     for _, readings in measurements.groupby("Cap_ID"):
         readings = readings.iloc[:8].reset_index(drop=True)
@@ -117,7 +117,8 @@ def test_a_temperature_change_below_the_rating_scales_remaining_life_by_exactly_
 
 def test_as_if_always_scales_the_whole_life_by_exactly_the_arrhenius_factor():
     """With constant recorded conditions, had the capacitor always run 10 °C hotter its predicted end-of-life age is
-    exactly the recorded one times the Arrhenius factor; remaining life is that less its age, health follows."""
+    exactly the recorded one times the Arrhenius factor; remaining life is that less its age, health follows (the
+    network's prediction; the page then weighs in the datasheet, see below)."""
     model = SixRULModel(ARTIFACT)
     measurements, _ = simulate_fleet(12, seed=41)
     checked = 0
@@ -212,11 +213,9 @@ def test_alternative_history_matches_the_simulator_had_it_always_run_cooler():
     device = sim._device(rng)
     while np.isfinite(device["change_h"]):
         device = sim._device(rng)
-    # A capacitor exactly as its datasheet says (no capacitor-to-capacitor spread of wear-out), which the app's
-    # aging law describes exactly.
+    # Its aging speed is anchored to its datasheet rated life, and the app's aging law describes it exactly.
     acceleration = float(sim.operating_stress(device["ambient_C"], device["voltage_ratio"], device["ripple_ratio"],
                                               device["ripple_Hz"], device["ea_wear_ev"])[1])
-    device["tau_rated_h"] = device["rated_life_h"] * sim.LIFE_TO_TAU
     device["tau_h"] = device["tau2_h"] = sim._tau(acceleration, device["tau_rated_h"])
     hours = np.linspace(0, 0.8 * device["tau_h"], 12)
     state = sim._state(device, hours)
@@ -332,3 +331,62 @@ def test_an_ambient_above_the_rating_is_flagged_as_outside_the_datasheet():
     assert levels({"Ambient_C": 100.0, "Core_C": 105.0})["Ambient 100 °C"] == "warning"  # within 10 °C of the rating
     assert levels({"Ambient_C": 80.0})["Ambient 80 °C"] == "info"
     assert levels({"Ambient_C": 118.0, "Rated_Temp_C": 125.0})["Ambient 118 °C"] == "warning"  # a 125 °C part
+
+
+def _rated_planned(readings):
+    latest = conditions.latest(readings)
+    return {"Ambient_C": float(latest["Rated_Temp_C"]), "Voltage_V": float(latest["Rated_V"]),
+            "Ripple_A": float(latest["Rated_Ripple_A"]), "Ripple_Hz": 120.0}
+
+
+def test_as_if_always_at_the_datasheet_test_conditions_gives_the_datasheet_life():
+    """On the datasheet endurance test every simulated capacitor lasts 1.0-1.15 times its rated life, so had it
+    always run there, its predicted end-of-life age is that, from the datasheet, whatever its readings."""
+    from caplife.six_rul_page import _as_if_always
+    model = SixRULModel(ARTIFACT)
+    measurements, _ = simulate_fleet(12, seed=43)
+    checked = 0
+    for _, readings in measurements.groupby("Cap_ID"):
+        readings = readings.sort_values("Hours").iloc[:8].reset_index(drop=True)
+        planned = _rated_planned(readings)
+        life = float(readings["Rated_Life_h"].iloc[-1])
+        if conditions.equivalent_ages(readings, planned)[-1] >= life:  # already past the rated life by the law
+            continue
+        last = _as_if_always(model, readings, conditions.with_planned(readings, planned), planned, None).iloc[-1]
+        ends = [last[column] for column in ("EOL_low_h", "EOL_median_h", "EOL_high_h")]
+        assert ends == sorted(ends)
+        assert 0.98 * life <= ends[0] and ends[2] <= 1.2 * life, (ends, life)
+        assert 1.0 * life <= ends[1] <= 1.15 * life
+        checked += 1
+    assert checked >= 6
+
+
+def test_the_datasheet_is_weighed_in_only_away_from_the_recorded_conditions_with_a_rating_and_default_limits():
+    measurements, _ = simulate_fleet(1, seed=44)
+    readings = measurements.iloc[:8].reset_index(drop=True)
+    recorded = conditions.latest(readings)
+    remaining = (20000.0, 25000.0, 30000.0)
+    age = float(readings["Hours"].iloc[-1])
+    same = {"Ambient_C": float(recorded["Ambient_C"])}
+    assert conditions.datasheet_anchor(readings, remaining, age, same) == remaining  # the readings alone there
+    # A voltage change alone carries no temperature uncertainty: the readings alone too.
+    assert conditions.datasheet_anchor(readings, remaining, age, {"Voltage_V": 0.8 * float(recorded["Rated_V"])}) \
+        == remaining
+    rated = _rated_planned(readings)
+    weighed = conditions.datasheet_anchor(readings, remaining, age, rated)
+    assert weighed != remaining and list(weighed) == sorted(weighed) and min(weighed) + age >= 0
+    assert conditions.datasheet_anchor(readings.assign(Rated_Life_h=np.nan), remaining, age, rated) == remaining
+    assert conditions.datasheet_anchor(readings, remaining, age, rated, {"capacitance_loss_pct": 15.0}) == remaining
+
+
+def test_the_datasheet_life_at_the_test_conditions_is_1_to_1_15_times_the_rated_life():
+    measurements, _ = simulate_fleet(1, seed=45)
+    readings = measurements.iloc[:6].reset_index(drop=True)
+    life = float(readings["Rated_Life_h"].iloc[-1])
+    low, high = conditions.datasheet_life(readings, _rated_planned(readings))
+    assert np.isclose(low, life) and np.isclose(high, 1.15 * life)
+    # 10 °C cooler air: the core (rated ripple heats it 5 K) at 100 instead of 110 °C, so about twice as long.
+    cooler = {**_rated_planned(readings), "Ambient_C": float(readings["Rated_Temp_C"].iloc[-1]) - 10.0}
+    assert np.isclose(conditions.datasheet_life(readings, cooler)[0] / low,
+                      float(arrhenius.acceleration(110.0, 0.72, 100.0)), rtol=1e-3)
+
