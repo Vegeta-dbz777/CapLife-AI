@@ -427,12 +427,13 @@ def _fleet_table(results: dict, actual: dict | None = None, recorded: dict | Non
             "Latest Reading (h)": last["Hours"],
             "Overall Health (%)": 0 if failed else round(last["Overall_health_pct"]),
             "Limiting Indicator": last["Limiting_indicator"],
-            "Status": FAILED if failed else _status(last["Overall_health_pct"], bool(last["End_of_life_reached"])),
+            "Status": FAILED if failed else _status(last["Overall_health_pct"],
+                                                    bool(last["End_of_life_reached"]) or _past_end(last)),
             PROBABLE_LIFE: last["RUL_median_h"] if has_rul else np.nan,
             "Remaining Life, 80% Range (h)": (f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f}"
                                               if has_rul else f"Needs {MIN_READINGS} readings"),
-            "Predicted EOL Age (h)": last["Hours"] + last["RUL_median_h"] if has_rul else np.nan,
-            EOL_RANGE: (f"{last['Hours'] + last['RUL_low_h']:,.0f} – {last['Hours'] + last['RUL_high_h']:,.0f}"
+            "Predicted EOL Age (h)": _eol(last) if has_rul else np.nan,
+            EOL_RANGE: (f"{_eol(last, 'low'):,.0f} – {_eol(last, 'high'):,.0f}"
                         if has_rul else ""),
         }
         if actual:  # the file records actual failure ages: check the predictions against them
@@ -1059,6 +1060,18 @@ def _always_at_end_of_life(assessment: pd.DataFrame) -> bool:
     return bool(len(predicted)) and bool((predicted["RUL_high_h"] == 0).all())
 
 
+def _eol(row: pd.Series, part: str = "median") -> float:
+    """The predicted end-of-life age (``part``: low, median or high): kept with changed conditions, where it can lie
+    before the capacitor's age (it would already have failed), else the age plus the remaining life."""
+    kept = row.get(f"EOL_{part}_h", np.nan)
+    return float(kept) if pd.notna(kept) else float(row["Hours"] + row[f"RUL_{part}_h"])
+
+
+def _past_end(row: pd.Series) -> bool:
+    """Had it always run at changed conditions, the capacitor would already be past its end of life."""
+    return pd.notna(row.get("EOL_median_h", np.nan)) and pd.notna(row.get("RUL_median_h")) and row["RUL_median_h"] <= 0
+
+
 def _countdown(now: pd.Series) -> pd.DataFrame:
     """From the latest reading, remaining life falls one hour per hour: median and 80% range until zero."""
     latest, mid, low, high = (float(now[k]) for k in ("Hours", "RUL_median_h", "RUL_low_h", "RUL_high_h"))
@@ -1101,7 +1114,7 @@ def _rul_chart(assessment: pd.DataFrame, actual_eol: float | None, changed_now: 
     right = max(latest + float(now["RUL_high_h"]) for now in nows.values())
     if actual_eol is not None:
         right = max(right, actual_eol)
-    first = float(data["Hours"].min())
+    first = min([float(data["Hours"].min()), *(_eol(now, "low") for now in nows.values())])
     hours_scale = alt.Scale(domain=list(hours) if hours else [first, right * 1.02], nice=False)
     # The top of the remaining-life axis: the highest range end shown (inside the zoomed hours, if any).
     shown = [data[["Hours", "RUL_high_h"]].rename(columns={"RUL_high_h": "high"}),
@@ -1122,8 +1135,7 @@ def _rul_chart(assessment: pd.DataFrame, actual_eol: float | None, changed_now: 
     colours = {"Recorded": PURPLE, "Changed": GOLD}
 
     layers, hovers = [], []
-    ranges = {name: (latest + float(now["RUL_low_h"]), latest + float(now["RUL_median_h"]),
-                     latest + float(now["RUL_high_h"])) for name, now in nows.items()}
+    ranges = {name: (_eol(now, "low"), _eol(now), _eol(now, "high")) for name, now in nows.items()}
     # End-of-life 80% ranges, shaded in their colour (purple: the recorded conditions).
     for name, (low, mid, high) in ranges.items():
         if bool(nows[name].get("End_of_life_reached", False)):
@@ -1751,15 +1763,17 @@ def render() -> None:
                            + ", unless the 15-year age limit caps it, and remaining life is that age less its "
                            f"{last['Hours']:,.0f} h.")
         metrics = [("Remaining useful life", _hours(last["RUL_median_h"]), delta),
-                   ("80% range", f"{_compact(last['RUL_low_h'])}–{_compact(last['RUL_high_h'])} h", None),
-                   ("Predicted end-of-life age", _hours(last["Hours"] + last["RUL_median_h"]), None),
+                   ("80% range", "0 h" if last["RUL_high_h"] <= 0 else
+                    f"{_compact(last['RUL_low_h'])}–{_compact(last['RUL_high_h'])} h", None),
+                   ("Predicted end-of-life age", _hours(_eol(last)), None),
                    ("Overall health", "<1%" if 0 < last["Overall_health_pct"] < 0.5
                     else f"{last['Overall_health_pct']:.0f}%", None)]
         metrics_note = detail
-        if recorded_last is not None and last["RUL_median_h"] <= 0:
-            say("warning", f"**Had {device} always run at your conditions, it would already be past its end of "
-                           f"life**, predicted at about {_hours(last['Hours'] + last['RUL_median_h'])} by then. "
-                           "Remaining life is therefore 0 h.")
+        if recorded_last is not None and _past_end(last):
+            say("warning", f"**Had {device} always run at your conditions, it would have reached end of life at "
+                           f"about {_hours(_eol(last))}** (80% range {_eol(last, 'low'):,.0f} – "
+                           f"{_eol(last, 'high'):,.0f} h), before its present age of {last['Hours']:,.0f} h. "
+                           "Remaining life and overall health are therefore 0.")
         if pd.notna(last.get("Sudden_failure_chance", np.nan)):
             detail += (f" Chance its life ends in a sudden failure (open circuit, short, vent) rather than at a limit: "
                        f"{last['Sudden_failure_chance']:.0%}.")
@@ -1813,14 +1827,14 @@ def render() -> None:
         readings, limits, alternative=alternative, zoom_key=f"caplife_six_zoom_{device}_history")))
     has_rul = "RUL_median_h" in assessment and pd.notna(last.get("RUL_median_h"))
     forecast = None
-    if has_rul and not bool(last["End_of_life_reached"]):
+    if has_rul and not bool(last["End_of_life_reached"]) and not _past_end(last):
         forecast = _forecast_cached(readings, float(last["RUL_median_h"]), json.dumps(limits, sort_keys=True),
                                     code_version(), _model_key())
         st.markdown(
             "##### Predicted parameter trends to end of life",
             help=f"Teal: the {len(readings)} measured readings up to {last['Hours']:,.0f} h (the thick line marked "
                  "Latest reading). Purple: the trend network's median forecast from there (dashed) and its 80% range "
-                 f"(band). Purple line: the predicted end of life at {last['Hours'] + last['RUL_median_h']:,.0f} h, "
+                 f"(band). Purple line: the predicted end of life at {_eol(last):,.0f} h, "
                  f"with its 80% range shaded purple. Orange dashed line: your limit. {_first_to_limit(forecast)} is "
                  "expected to reach its limit first." + ZOOM_HELP)
         zoom = st.toggle("Zoom in on the forecast", key="caplife_six_forecast_zoom", persist_state="session",

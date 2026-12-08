@@ -227,6 +227,30 @@ def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():
     assert arrhenius.LIFE_LIMIT_H[1] > end_after
 
 
+def test_monitor_what_if_past_end_of_life_shows_when_it_would_have_ended():
+    """Rated conditions throughout: life near the datasheet's rated hours, long before the capacitor's present age.
+    The end-of-life age is that earlier age, not its present one, and the fleet counts it as at end of life."""
+    app = open_workspace("Monitor and Predict")
+    upload_example(app)
+    device = app.selectbox(key="caplife_six_device").value
+    fleet = app.dataframe[0].value
+    row = fleet.loc[fleet["Capacitor"].astype(str) == str(device)].iloc[0]
+    age = row["Latest Reading (h)"]
+    app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(140.0).run()  # far above the rating
+    assert not app.exception, app.exception
+    hours = lambda name: float(metric(app, name).split()[0].replace(",", ""))
+    assert hours("Remaining useful life") == 0 and metric(app, "Overall health") == "0%"
+    assert metric(app, "80% range") == "0 h"
+    end = hours("Predicted end-of-life age")
+    assert end < age
+    warning = next(w.value for w in app.warning if "would have reached end of life" in w.value)
+    assert f"{end:,.0f} h" in warning and f"{age:,.0f} h" in warning
+    fleet = app.dataframe[0].value
+    row = fleet.loc[fleet["Capacitor"].astype(str) == str(device)].iloc[0]
+    assert row["Status"] == "End of life" and row["Predicted EOL Age (h)"] == end
+    assert not any("Predicted parameter trends" in m.value for m in app.markdown)  # nothing left to forecast
+
+
 def test_train_the_ai_example_passes_without_forecasting():
     app = open_workspace("Train The AI")
     upload_rul_example(app)

@@ -243,7 +243,8 @@ def as_if_always(assessment: pd.DataFrame, ages) -> pd.DataFrame:
     The whole life then scales by the aging law: each end-of-life percentile is that age plus the remaining life
     predicted from the state, capped by the age limit (``arrhenius.LIFE_LIMIT_H``), and remaining life is that
     end-of-life age less the capacitor's actual age (0 if it would already be past it). With conditions that age it
-    twice as fast, the predicted end-of-life age halves. Overall health follows from them.
+    twice as fast, the predicted end-of-life age halves. The end-of-life ages are kept as ``EOL_low_h``,
+    ``EOL_median_h`` and ``EOL_high_h``, since they can lie before the capacitor's age. Overall health follows.
     """
     table = assessment.copy()
     if "RUL_median_h" not in table:
@@ -253,6 +254,8 @@ def as_if_always(assessment: pd.DataFrame, ages) -> pd.DataFrame:
     live = table["RUL_median_h"].notna().to_numpy() & ~table["End_of_life_reached"].to_numpy(dtype=bool)
     for column, limit in zip(("RUL_low_h", "RUL_median_h", "RUL_high_h"), arrhenius.LIFE_LIMIT_H):
         end = np.minimum(ages + table[column].to_numpy(dtype=float), limit)
+        # The end-of-life age itself, kept: it can lie before the capacitor's age, where remaining life is 0.
+        table[column.replace("RUL_", "EOL_")] = np.where(live, end, hours + table[column].to_numpy(dtype=float))
         table.loc[live, column] = np.maximum(end - hours, 0.0)[live]
     total = hours + table["RUL_median_h"].to_numpy(dtype=float)
     with np.errstate(divide="ignore", invalid="ignore"):

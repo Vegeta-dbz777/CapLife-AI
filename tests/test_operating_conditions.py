@@ -157,6 +157,8 @@ def test_as_if_always_caps_at_the_age_limit_and_floors_at_zero():
     assert np.allclose(out.loc[0, ["RUL_low_h", "RUL_median_h", "RUL_high_h"]].to_numpy(dtype=float),
                        np.array(arrhenius.LIFE_LIMIT_H) - 50_000.0)
     assert (out.loc[1, ["RUL_low_h", "RUL_median_h", "RUL_high_h"]] == 0).all() and out.loc[1, "Overall_health_pct"] == 0
+    # Its end-of-life ages are kept, before its present age: 20,000 h plus the remaining life from its state.
+    assert out.loc[1, ["EOL_low_h", "EOL_median_h", "EOL_high_h"]].tolist() == [21_000.0, 22_000.0, 23_000.0]
     # Its own age where nothing changed: only the age limit applies.
     same = conditions.as_if_always(table, table["Hours"])
     assert same.loc[1, "RUL_median_h"] == 2_000.0
