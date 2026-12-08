@@ -13,20 +13,21 @@ from caplife import arrhenius
 from caplife.six_rul import CONDITION_LABELS, condition_values, conditions_outside_training, full_limits
 from caplife.six_sim import CONDITION_COLUMNS, HEATING_KEY, RATED_TEMP_C, frequency_multiplier, ripple_heating
 
-# Inputs for planned conditions: column, label, unit, step.
-# What the capacitor runs at, then its datasheet ratings: the page shows them as two rows, each rating under the
-# operating value it limits.
+# Inputs for planned conditions: column, label, unit, step. Only what the capacitor runs at can be changed.
 PLANNED_INPUTS = (
     ("Ambient_C", "Ambient temperature", "°C", 1.0),
     ("Voltage_V", "Applied voltage", "V", 1.0),
     ("Ripple_A", "Ripple current", "A", 0.05),
     ("Ripple_Hz", "Operating frequency", "Hz", 100.0),
-    ("Rated_Temp_C", "Rated temperature", "°C", 5.0),
-    ("Rated_V", "Rated voltage", "V", 1.0),
-    ("Rated_Ripple_A", "Rated ripple current", "A", 0.05),
-    ("Rated_Life_h", "Rated life", "h", 1000.0),
 )
 PLANNED_ROW = 4  # boxes per row on the page
+# The datasheet ratings: set by the manufacturer, so the page shows them from the file and never lets them change.
+RATING_INPUTS = (
+    ("Rated_Temp_C", "Rated temperature", "°C"),
+    ("Rated_V", "Rated voltage", "V"),
+    ("Rated_Ripple_A", "Rated ripple current", "A"),
+    ("Rated_Life_h", "Rated life", "h"),
+)
 
 
 AMBIENT_ABOVE_RATING = ("Ambient {ambient:.0f} °C{estimated} is above the {rated:.0f} °C rated temperature. A datasheet's "
@@ -227,6 +228,39 @@ def alternative_history(readings: pd.DataFrame, planned: dict, limits: dict | No
     return out
 
 
+def equivalent_ages(readings: pd.DataFrame, planned: dict, limits: dict | None = None) -> np.ndarray | None:
+    """At each reading (in time order), the age at which the capacitor would have reached that reading's state had it
+    always run at the planned conditions (``alternative_history``); None when that needs a missing temperature."""
+    alternative = alternative_history(readings, planned, limits)
+    return None if alternative is None else alternative["Hours"].to_numpy(dtype=float)
+
+
+def as_if_always(assessment: pd.DataFrame, ages) -> pd.DataFrame:
+    """Remaining life as if the capacitor had always run at the conditions its predictions assume.
+
+    ``assessment`` is uncapped (``assess(..., cap=False)``) and ``ages`` gives, per row, the age at which that row's
+    state would have been reached at those conditions (``equivalent_ages``; the row's own age where nothing changed).
+    The whole life then scales by the aging law: each end-of-life percentile is that age plus the remaining life
+    predicted from the state, capped by the age limit (``arrhenius.LIFE_LIMIT_H``), and remaining life is that
+    end-of-life age less the capacitor's actual age (0 if it would already be past it). With conditions that age it
+    twice as fast, the predicted end-of-life age halves. Overall health follows from them.
+    """
+    table = assessment.copy()
+    if "RUL_median_h" not in table:
+        return table
+    hours = table["Hours"].to_numpy(dtype=float)
+    ages = np.asarray(ages, dtype=float)
+    live = table["RUL_median_h"].notna().to_numpy() & ~table["End_of_life_reached"].to_numpy(dtype=bool)
+    for column, limit in zip(("RUL_low_h", "RUL_median_h", "RUL_high_h"), arrhenius.LIFE_LIMIT_H):
+        end = np.minimum(ages + table[column].to_numpy(dtype=float), limit)
+        table.loc[live, column] = np.maximum(end - hours, 0.0)[live]
+    total = hours + table["RUL_median_h"].to_numpy(dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        health = np.where(total > 0, 100 * table["RUL_median_h"].to_numpy(dtype=float) / total, 100.0)
+    table.loc[live, "Overall_health_pct"] = health[live]
+    return table
+
+
 def with_planned(readings: pd.DataFrame, planned: dict, limits: dict | None = None) -> pd.DataFrame:
     """The readings with the newest reading's conditions replaced by the planned ones (``limits`` give the series'
     ripple heating, used to move a recorded core temperature when the ripple current changes)."""
@@ -308,11 +342,20 @@ def stress_notes(values: pd.Series, limits: dict | None = None) -> list[tuple[st
     return [(level, message) for level, _, message in judgements(values, limits)]
 
 
-def summary_columns(readings: pd.DataFrame) -> dict:
-    """Latest core (or ambient) temperature, and voltage and ripple as % of rated, for the fleet table."""
+AMBIENT_COLUMN = "Ambient Temperature (°C)"
+RATED_TEMP_COLUMN = "Rated Temperature (°C)"
+
+
+def summary_columns(readings: pd.DataFrame, limits: dict | None = None) -> dict:
+    """For the fleet table, at the latest reading: the ambient temperature (the air around the capacitor; estimated
+    from the core temperature where only that was recorded), the rated temperature (105 °C where not given), and
+    voltage and ripple as % of rated."""
     derived = condition_values(readings).iloc[-1] if len(readings) else pd.Series(dtype=float)
-    core = derived.get("core_temperature", np.nan)
-    return {"Temperature (°C)": core if np.isfinite(core) else derived.get("ambient_temperature", np.nan),
+    values = latest(readings) if len(readings) else pd.Series(dtype=float)
+    ambient = ambient_estimate(values, limits)[0] if len(readings) else np.nan
+    return {AMBIENT_COLUMN: ambient,
+            RATED_TEMP_COLUMN: (rated_temperature(values)
+                                if np.isfinite(ambient) or np.isfinite(values.get("Rated_Temp_C", np.nan)) else np.nan),
             "Voltage / Rated": 100 * derived.get("voltage_ratio", np.nan),
             "Ripple / Rated": 100 * derived.get("ripple_ratio", np.nan)}
 
@@ -329,5 +372,6 @@ def describe(values: pd.Series) -> str:
     return ", ".join(parts)
 
 
-__all__ = ["CONDITION_LABELS", "PLANNED_INPUTS", "aging_rule_factor", "describe", "latest", "planned_core",
-           "judgements", "recorded_columns", "stress_notes", "summary_columns", "with_planned"]
+__all__ = ["AMBIENT_COLUMN", "CONDITION_LABELS", "PLANNED_INPUTS", "RATED_TEMP_COLUMN", "RATING_INPUTS",
+           "aging_rule_factor", "as_if_always", "describe", "equivalent_ages", "latest", "planned_core", "judgements",
+           "recorded_columns", "stress_notes", "summary_columns", "with_planned"]

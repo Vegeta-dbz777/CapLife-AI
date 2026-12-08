@@ -25,6 +25,7 @@ from caplife.six_rul import (
     INDICATOR_LABELS, LIMIT_KEYS, MIN_READINGS, SixRULModel, current_limit_used, full_limits, limit_used,
     rating_inputs, subset_key, value_at_fraction,
 )
+from caplife import arrhenius
 from caplife import operating_conditions as conditions
 from caplife.six_sim import ATMOSPHERE_KPA, CONDITION_COLUMNS, EOL_LIMITS, LIMIT_RANGES, SIGNALS
 from caplife.versioning import code_version
@@ -261,18 +262,36 @@ def _assess_cached(measurements: pd.DataFrame, limits_json: str, planned_json: s
                    model_key: str = BUILT_IN_KEY) -> dict[str, tuple[pd.DataFrame, pd.DataFrame]]:
     """Each capacitor's readings as the model sees them and its assessment.
 
-    Operating conditions a user changed replace the newest reading's conditions, so the predictions
-    from that reading on assume them; earlier predictions are unchanged.
+    Operating conditions a user changed replace the newest reading's conditions, and the latest prediction is
+    then as if the capacitor had always run at them (``_as_if_always``); earlier predictions are unchanged.
     """
     model = _model_for(model_key)
     limits, planned = json.loads(limits_json), json.loads(planned_json)
     results = {}
     for device, readings in measurements.groupby("Cap_ID", sort=True):
         readings = readings.sort_values("Hours").reset_index(drop=True)
+        own_limits = limits.get(str(device))
         if planned.get(str(device)):
-            readings = conditions.with_planned(readings, planned[str(device)], limits.get(str(device)))
-        results[device] = (readings, model.assess(readings, _measured(readings), limits.get(str(device))))
+            changed = conditions.with_planned(readings, planned[str(device)], own_limits)
+            results[device] = (changed, _as_if_always(model, readings, changed, planned[str(device)], own_limits))
+        else:
+            results[device] = (readings, model.assess(readings, _measured(readings), own_limits))
     return results
+
+
+def _as_if_always(model, readings: pd.DataFrame, changed: pd.DataFrame, planned: dict,
+                  limits: dict | None) -> pd.DataFrame:
+    """The assessment with planned conditions (``changed``: the readings with the newest reading's conditions
+    replaced) as if the capacitor had always run at them: its whole life scales by the aging law, so with conditions
+    that age it twice as fast its predicted end-of-life age halves (``conditions.as_if_always``). Earlier
+    readings keep their predictions; without the temperatures that needs, the planned conditions hold from the
+    latest reading on."""
+    table = model.assess(changed, _measured(changed), limits, cap=False)
+    ages = table["Hours"].to_numpy(dtype=float).copy()
+    equivalent = conditions.equivalent_ages(readings, planned, limits)
+    if equivalent is not None:
+        ages[-1] = equivalent[-1]
+    return conditions.as_if_always(table, ages)
 
 
 @st.cache_data(show_spinner=False, max_entries=16)
@@ -284,13 +303,15 @@ def _forecast_cached(readings: pd.DataFrame, remaining_h: float, limits_json: st
 @st.cache_data(show_spinner="Predicting with your conditions…", max_entries=16)
 def _changed_history_cached(readings: pd.DataFrame, planned_json: str, limits_json: str,
                             version: str, model_key: str = BUILT_IN_KEY) -> pd.DataFrame:
-    """At every reading from the third, the remaining life predicted if the capacitor ran at the planned
-    conditions from that reading on (each from the readings available then)."""
+    """At every reading from the third, the remaining life predicted had the capacitor always run at the planned
+    conditions (each from the readings available then; see ``_as_if_always``)."""
     model, planned, limits = _model_for(model_key), json.loads(planned_json), json.loads(limits_json)
-    measured, rows = _measured(readings), []
+    rows = []
     for end in range(MIN_READINGS - 1, len(readings)):
-        part = conditions.with_planned(readings.iloc[:end + 1].reset_index(drop=True), planned, limits)
-        rows.append(model.assess(part, measured, limits).iloc[-1][["Hours", "RUL_median_h", "RUL_low_h", "RUL_high_h"]])
+        part = readings.iloc[:end + 1].reset_index(drop=True)
+        changed = conditions.with_planned(part, planned, limits)
+        rows.append(_as_if_always(model, part, changed, planned, limits).iloc[-1][
+            ["Hours", "RUL_median_h", "RUL_low_h", "RUL_high_h"]])
     return pd.DataFrame(rows).reset_index(drop=True)
 
 
@@ -313,17 +334,11 @@ def _device_limits(devices) -> dict:
 AMBIENT_FROM_CORE = ("Not recorded in the data, but the core temperature is. The ambient it ran in is taken as the "
                      "core temperature less its ripple heating, so a value entered here moves the core temperature by "
                      "the difference.")
-RATED_TEMP_HELP = ("The capacitor's rated (upper category) temperature from its datasheet, e.g. 105 °C in "
-                   "\"105 °C, 5,000 h\". Below it, aging follows the Arrhenius law; with the ambient above it, the "
-                   "capacitor is outside its specification and ages a further 2× faster for every 3 °C over (about "
-                   "1.26× per °C). Below the rating it changes no prediction: how fast this capacitor ages is read "
-                   "from its own measured drift, so a higher rating does not make the same capacitor last longer. 105 °C "
-                   "is used when the data does not give it.")
-RATED_LIFE_HELP = ("The capacitor's rated life from its datasheet: the hours it is guaranteed at its rated temperature, "
-                   "rated voltage and rated ripple current, e.g. 5,000 h in \"105 °C, 5,000 h\". It anchors how fast "
-                   "the capacitor should age before its own drift shows it, so predictions early in life are far "
-                   "tighter with it. A capacitor rated for twice the hours is expected to age half as fast. Without "
-                   "it, the model has to infer the series from the drift alone.")
+RATINGS_HELP = ("The capacitor's datasheet ratings, read from the file (Rated_Temp_C, Rated_V, Rated_Ripple_A, "
+                "Rated_Life_h). They are set by the manufacturer, so they cannot be changed here. Below the rated "
+                "temperature aging follows the Arrhenius law; with the ambient above it, the capacitor is outside its "
+                "specification and ages a further 2× faster for every 3 °C over. The rated life anchors how fast the "
+                "capacitor should age before its own drift shows it. 105 °C is used when no rated temperature is given.")
 
 
 def _user_limits(limits: dict | None) -> dict:
@@ -396,7 +411,8 @@ def _failure_check(actual: float | None, last: pd.Series) -> str:
     return "Inside"
 
 
-def _fleet_table(results: dict, actual: dict | None = None, recorded: dict | None = None) -> pd.DataFrame:
+def _fleet_table(results: dict, actual: dict | None = None, recorded: dict | None = None,
+                 limits: dict | None = None) -> pd.DataFrame:
     """One row per capacitor. ``recorded`` holds the assessments with the recorded operating conditions, where
     they differ (planned conditions): an actual failure age is checked against those, not against a what-if."""
     rows = []
@@ -427,11 +443,12 @@ def _fleet_table(results: dict, actual: dict | None = None, recorded: dict | Non
         if "Sudden_failure_chance" in assessment:  # a trained model that learned sudden failures
             chance = last.get("Sudden_failure_chance", np.nan)
             row["Sudden Failure (%)"] = 100 * chance if has_rul and pd.notna(chance) else np.nan
-        row.update(conditions.summary_columns(results[device][0]))
+        row.update(conditions.summary_columns(results[device][0], (limits or {}).get(str(device))))
         rows.append(row)
     frame = pd.DataFrame(rows)
     # Condition columns only when some capacitor has them.
-    return frame.drop(columns=[column for column in ("Temperature (°C)", "Voltage / Rated", "Ripple / Rated")
+    return frame.drop(columns=[column for column in (conditions.AMBIENT_COLUMN, conditions.RATED_TEMP_COLUMN,
+                                                     "Voltage / Rated", "Ripple / Rated")
                                if frame[column].isna().all()])
 
 
@@ -1452,8 +1469,8 @@ def _device_conditions(devices) -> dict:
 
 def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, limits: dict | None = None
                       ) -> tuple[list[tuple[str, str, str | None]], list[tuple[str, str]]]:
-    """Operating-condition boxes for the selected capacitor, filled with its latest recorded values: what it runs at,
-    then its datasheet ratings."""
+    """Operating-condition boxes for the selected capacitor, filled with its latest recorded values (what it runs at),
+    and its datasheet ratings from the file, which cannot be changed."""
     stored = st.session_state.setdefault(CONDITIONS_STATE, {})
     widget = lambda column: f"caplife_six_condition_{device}_{column}"
 
@@ -1477,8 +1494,10 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
     st.markdown(f"**Operating conditions for {device}**",
                 help="Filled in with the latest conditions in the data. The model reads the conditions recorded "
                      "with every reading and assumes the latest ones continue. Change a value to see how remaining "
-                     "life, end of life, overall health and the parameter forecasts change if the capacitor runs at "
-                     "those conditions from its latest reading on; the measured history stays as it is. Temperature "
+                     "life, end of life, overall health and the parameter forecasts would be had the capacitor always "
+                     "run at those conditions: its whole life scales by the aging law, so with conditions that age it "
+                     "twice as fast its predicted end-of-life age halves. The ratings come from the datasheet and "
+                     "cannot be changed. Temperature "
                      "is handled in the background: below the rated temperature aging follows the Arrhenius law, "
                      "and above it the capacitor ages a further 2× faster for every 3 °C over (about 1.26× per °C).")
     own = stored.get(device, {})
@@ -1490,15 +1509,14 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
         seen = recorded.get(column, np.nan)
         columns[index % conditions.PLANNED_ROW].number_input(
             f"{label} ({unit})", min_value=0.0, step=step, format="%g", key=widget(column), persist_state="session", on_change=changed, args=(column,),
-            placeholder="105 °C used" if column == "Rated_Temp_C" else "Not recorded",
-            help=(RATED_TEMP_HELP + (f" Latest recorded: {seen:,.4g} {unit}." if np.isfinite(seen) else "")
-                  if column == "Rated_Temp_C" else
-                  RATED_LIFE_HELP + (f" Latest recorded: {seen:,.4g} {unit}." if np.isfinite(seen) else "")
-                  if column == "Rated_Life_h" else
-                  f"Latest recorded: {seen:,.4g} {unit}." if np.isfinite(seen) else
+            placeholder="Not recorded",
+            help=(f"Latest recorded: {seen:,.4g} {unit}." if np.isfinite(seen) else
                   AMBIENT_FROM_CORE if column == "Ambient_C" and np.isfinite(recorded.get("Core_C", np.nan)) else
                   "Not recorded in the data."),
             **kwargs)
+    ratings = [f"{label.removeprefix('Rated ').capitalize()} {_rating_text(recorded, column, unit)}"
+               for column, label, unit in conditions.RATING_INPUTS]
+    st.caption("Datasheet ratings (fixed): " + " · ".join(ratings), help=RATINGS_HELP)
     row = st.container(horizontal=True, vertical_alignment="center")
     row.button("Reset to recorded conditions", on_click=reset, key=f"caplife_six_condition_reset_{device}",
                disabled=not own)
@@ -1522,7 +1540,17 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
         seen = recorded.get(column, np.nan)
         used = own.get(column, seen)
         boxes.append((f"{label} ({unit})", shown(used), shown(seen) if column in own else None))
+    for column, label, unit in conditions.RATING_INPUTS:
+        boxes.append((f"{label} ({unit})", _rating_text(recorded, column, unit).removesuffix(f" {unit}"), None))
     return boxes, badges
+
+
+def _rating_text(recorded: pd.Series, column: str, unit: str) -> str:
+    """A datasheet rating from the file, for display: 105 °C used for a missing rated temperature."""
+    value = recorded.get(column, np.nan)
+    if np.isfinite(value) and value > 0:
+        return f"{value:,.4g} {unit}"
+    return f"{conditions.RATED_TEMP_C:g} {unit} (assumed)" if column == "Rated_Temp_C" else "not in the file"
 
 
 NO_MODEL = False  # "My trained model" is chosen but none can be used: the page shows no analysis
@@ -1601,7 +1629,7 @@ def render() -> None:
     results = _assess(measurements, all_limits, planned)
     # Actual failure ages are checked against the predictions with the recorded conditions, not a what-if.
     recorded = _assess(measurements, all_limits, {}) if actual and any(planned.values()) else None
-    fleet = _fleet_table(results, actual, recorded)
+    fleet = _fleet_table(results, actual, recorded, all_limits)
 
     custom = [device for device in devices if all_limits[device] != full_limits()]
     st.subheader("Fleet overview",
@@ -1648,8 +1676,13 @@ def render() -> None:
                        "so there is no prediction to check."),
               "Latest Reading (h)": st.column_config.NumberColumn(format="%.0f"),
               "Overall Health (%)": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%"),
-              "Temperature (°C)": st.column_config.NumberColumn(format="%.0f", help="Latest core temperature, or "
-                                                                "ambient where core was not recorded."),
+              conditions.AMBIENT_COLUMN: st.column_config.NumberColumn(
+                  format="%.0f", help="The temperature of the air around the capacitor at its latest reading (your "
+                                      "changed value, if any). Estimated from the core temperature where only that "
+                                      "was recorded."),
+              conditions.RATED_TEMP_COLUMN: st.column_config.NumberColumn(
+                  format="%.0f", help="The highest ambient temperature the manufacturer rates the capacitor for, "
+                                      "from its datasheet (the file's Rated_Temp_C; 105 °C where not given)."),
               "Voltage / Rated": st.column_config.NumberColumn(format="%.0f%%"),
               "Ripple / Rated": st.column_config.NumberColumn(format="%.0f%%"),
               "Sudden Failure (%)": st.column_config.NumberColumn(
@@ -1704,17 +1737,29 @@ def render() -> None:
             delta = f"{last['RUL_median_h'] - recorded_last['RUL_median_h']:+,.0f} h vs recorded conditions"
             detail += f" With the recorded conditions: {_hours(recorded_last['RUL_median_h'])}."
             factor = conditions.aging_rule_factor(conditions.latest(original), planned[str(device)], limits)
-            if factor is not None:
-                detail += (f" The aging law alone (Arrhenius on the core temperature, faster above the rated "
-                           f"temperature, and the square of the voltage ratio) gives "
-                           f"{_hours(recorded_last['RUL_median_h'] * factor)}, unless the 15-year age limit "
-                           "caps it.")
+            equivalent = conditions.equivalent_ages(original, planned[str(device)], limits)
+            if factor is not None and equivalent is not None:
+                recorded_end = recorded_last["Hours"] + recorded_last["RUL_median_h"]
+                changed_end = min(equivalent[-1] + recorded_last["RUL_median_h"] * factor, arrhenius.LIFE_LIMIT_H[1])
+                detail += (f" As if it had always run at your conditions: by the aging law alone (Arrhenius on the "
+                           f"core temperature, faster above the rated temperature, and the square of the voltage "
+                           f"ratio) its whole life is {factor:.2f}× as long, so the predicted end-of-life age moves "
+                           f"from {_hours(recorded_end)} to {_hours(changed_end)}"
+                           + ("" if np.isclose(equivalent[-1], last["Hours"] * factor, rtol=1e-3) else
+                              f" (its {last['Hours']:,.0f} h at the recorded conditions, which varied, count as "
+                              f"{equivalent[-1]:,.0f} h at yours)")
+                           + ", unless the 15-year age limit caps it, and remaining life is that age less its "
+                           f"{last['Hours']:,.0f} h.")
         metrics = [("Remaining useful life", _hours(last["RUL_median_h"]), delta),
                    ("80% range", f"{_compact(last['RUL_low_h'])}–{_compact(last['RUL_high_h'])} h", None),
                    ("Predicted end-of-life age", _hours(last["Hours"] + last["RUL_median_h"]), None),
                    ("Overall health", "<1%" if 0 < last["Overall_health_pct"] < 0.5
                     else f"{last['Overall_health_pct']:.0f}%", None)]
         metrics_note = detail
+        if recorded_last is not None and last["RUL_median_h"] <= 0:
+            say("warning", f"**Had {device} always run at your conditions, it would already be past its end of "
+                           f"life**, predicted at about {_hours(last['Hours'] + last['RUL_median_h'])} by then. "
+                           "Remaining life is therefore 0 h.")
         if pd.notna(last.get("Sudden_failure_chance", np.nan)):
             detail += (f" Chance its life ends in a sudden failure (open circuit, short, vent) rather than at a limit: "
                        f"{last['Sudden_failure_chance']:.0%}.")
@@ -1801,9 +1846,9 @@ def render() -> None:
                          "readings available then (purple, with its 80% range). Right of it: from the latest "
                          "reading, remaining life counts down one hour per hour to end of life; the shaded area at "
                          "the end is the end of life's 80% range."
-                         + (" Purple: with the recorded conditions. Gold: with your changed conditions; left of the "
-                            "line, each point is the prediction at that reading had the capacitor run at your "
-                            "conditions from then on." if changed else "")
+                         + (" Purple: with the recorded conditions. Gold: as if the capacitor had always run at "
+                            "your changed conditions; left of the line, each point is that prediction at that "
+                            "reading. Its end of life is the purple one scaled by the aging law." if changed else "")
                          + ZOOM_HELP)
         notes = []
         if changed:

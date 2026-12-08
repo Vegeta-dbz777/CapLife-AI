@@ -437,8 +437,8 @@ class TrainedModel(SixRULModel):
                 out[index], chance[index] = combine(q[index], (float(location[0]), scale))
         return out, chance
 
-    def assess(self, readings: pd.DataFrame, measured=None, limits=None) -> pd.DataFrame:
-        table = super().assess(readings, measured, limits)
+    def assess(self, readings: pd.DataFrame, measured=None, limits=None, cap: bool = True) -> pd.DataFrame:
+        table = super().assess(readings, measured, limits, cap)
         if self.sudden is None or len(readings) < MIN_READINGS:
             return table
         readings, measured = self._prepare(readings, measured)
@@ -447,8 +447,9 @@ class TrainedModel(SixRULModel):
         pad = np.where(self.late(readings, measured, limits), self.near_adjustments[key], self.adjustments[key])
         rows = table.index[MIN_READINGS - 1:]
         live = ~table.loc[rows, "End_of_life_reached"].to_numpy(dtype=bool)
-        capped = six_rul.cap_at_life_limit(table.loc[rows[live], "Hours"].to_numpy(dtype=float),
-                                           *six_rul.padded_hours(q[live], pad[live]))
+        capped = six_rul.padded_hours(q[live], pad[live])
+        if cap:
+            capped = six_rul.cap_at_life_limit(table.loc[rows[live], "Hours"].to_numpy(dtype=float), *capped)
         for column, value in zip(("RUL_low_h", "RUL_median_h", "RUL_high_h"), capped):
             table.loc[rows[live], column] = value
         table.loc[rows, "Sudden_failure_chance"] = chance

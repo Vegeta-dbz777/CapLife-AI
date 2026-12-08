@@ -187,15 +187,44 @@ def test_monitor_warns_when_the_ambient_runs_above_the_rating():
     # 2x per 3 °C above the 105 °C rating: 2 ** (20 / 3) = 101.6x at 125 °C.
     ambient = next(w.value for w in app.warning if "Ambient 125 °C is above the 105 °C rated temperature" in w.value)
     assert "outside the part's specification" in ambient and "101.6 times faster" in ambient and "best case" in ambient
-    life_hot = metric(app, "Remaining useful life")
-    # A 125 °C-rated part is within its rating there: no warning, Arrhenius alone, longer life.
-    rated = app.number_input(key=f"caplife_six_condition_{device}_Rated_Temp_C")
-    assert rated.value == 105.0 and rated.placeholder == "105 °C used"  # the example records 105 °C parts
-    rated.set_value(125.0).run()
+    # Ratings come from the datasheet: shown, never editable.
+    keys = {getattr(box, "key", "") for box in app.number_input}
+    assert not any(f"_{column}" in key for key in keys for column in ("Rated_Temp_C", "Rated_V", "Rated_Ripple_A",
+                                                                         "Rated_Life_h"))
+    assert any(c.value.startswith("Datasheet ratings (fixed): Temperature 105 °C") for c in app.caption)
+
+
+def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():
+    """+10 °C ambient below the rating: the predicted end-of-life age moves by exactly the Arrhenius factor (as if the
+    capacitor had always run there), remaining life is that age less its age, and health follows from them."""
+    from caplife import arrhenius
+    app = open_workspace("Monitor and Predict")
+    upload_example(app)
+    device = app.selectbox(key="caplife_six_device").value
+    ambient = app.number_input(key=f"caplife_six_condition_{device}_Ambient_C")
+    hours = lambda name: float(metric(app, name).split()[0].replace(",", ""))
+    end_before = hours("Predicted end-of-life age")
+    start = ambient.value
+    ambient.set_value(start + 10.0).run()
     assert not app.exception, app.exception
-    assert not any("rated temperature" in w.value for w in app.warning)
-    hours = lambda text: float(text.split()[0].replace(",", ""))
-    assert hours(metric(app, "Remaining useful life")) > 50 * hours(life_hot)
+    end_after, life_after = hours("Predicted end-of-life age"), hours("Remaining useful life")
+    fleet = app.dataframe[0].value
+    row = fleet.loc[fleet["Capacitor"].astype(str) == str(device)].iloc[0]
+    assert row["Ambient Temperature (°C)"] == start + 10.0 and row["Rated Temperature (°C)"] == 105.0
+    age = row["Latest Reading (h)"]
+    # Core = ambient + the same ripple heating, so the factor is Arrhenius between the two core temperatures.
+    detail = next(m for m in app.metric if m.label == "Remaining useful life").help
+    factor = float(detail.split("its whole life is ")[1].split("×")[0])
+    assert abs(factor - 0.5) < 0.08  # about 2x per 10 °C
+    shown = float(detail.split("moves from ")[1].split(" to ")[1].split(" h")[0].replace(",", ""))
+    assert abs(end_after - shown) <= 1  # the explanation gives the card's own number
+    # The example's core temperature varied a little between readings, so its past hours convert at slightly
+    # different rates than the latest conditions: close to, not exactly, the factor times the recorded age.
+    assert abs(end_after - end_before * factor) <= 0.02 * end_before
+    assert abs(life_after - (end_after - age)) <= 1
+    health = float(metric(app, "Overall health").rstrip("%"))
+    assert abs(health - 100 * life_after / end_after) <= 0.5 + 1e-9
+    assert arrhenius.LIFE_LIMIT_H[1] > end_after
 
 
 def test_train_the_ai_example_passes_without_forecasting():

@@ -32,14 +32,18 @@ available at that time.
 
 The network reads, with every reading, core and ambient temperature, applied
 over rated voltage, ripple over rated ripple current and operating frequency,
-each with a "recorded" flag. The latest conditions are taken to continue, so
-the page can show remaining life under planned conditions ("Try different
-operating conditions from now on").
+each with a "recorded" flag. The latest conditions are taken to continue. You
+can change the ambient temperature, applied voltage, ripple current and
+operating frequency of a capacitor to see its life as if it had always run at
+them: the whole life scales by the aging law, so with conditions that age it
+twice as fast (about 10 °C hotter below the rating) the predicted end-of-life
+age halves, and remaining life is that age less the capacitor's age. The
+datasheet ratings come from the file and cannot be changed on the page.
 
 Aging follows the datasheet life formulas capacitor makers publish, worked out
 in the background with no settings to fill in. Each capacitor can carry its
 datasheet **rated temperature** and **rated life** (optional `Rated_Temp_C` and
-`Rated_Life_h` columns, or the boxes on the page): "105 °C, 5,000 h" means at
+`Rated_Life_h` columns; 105 °C is assumed without one): "105 °C, 5,000 h" means at
 least 5,000 h in 105 °C air at rated voltage and rated ripple current.
 
 - **Rated life:** it anchors how fast the capacitor should age before its own
