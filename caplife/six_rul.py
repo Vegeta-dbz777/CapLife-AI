@@ -1216,10 +1216,13 @@ class SixRULModel:
 def example_fleet(seed: int = 2027, devices_per_cause: int = 2) -> tuple[pd.DataFrame, dict]:
     """Simulated capacitors observed part of the way to end of life, and their true end-of-life ages.
 
-    Two capacitors per end-of-life cause are taken from a larger simulated fleet, each cut off at a
-    different stage of its life, so the example shows every failure mode and a range of health.
+    Two capacitors per end-of-life cause are taken from a larger simulated fleet (among those that reach end of
+    life within the age limit), each cut off at a different stage of its life, so the example shows every failure
+    mode and a range of health.
     """
-    measurements, meta = simulate_fleet(300, seed, prefix="POOL")  # about 13% end by gas: enough of each gas cause
+    measurements, meta = simulate_fleet(300, seed, prefix="POOL")  # about 1 in 7 end by gas: enough of each gas cause
+    # Only capacitors that wear out within the age limit: the simulator has none, so its cool ones last centuries.
+    meta = meta.loc[meta["eol_h"] <= arrhenius.LIFE_LIMIT_H[0]]
     meta = meta.assign(cause=meta["eol_cause"].str.split(", ").str[0])
     chosen = pd.concat([meta.loc[meta["cause"].eq(cause)].head(devices_per_cause)
                         for cause in EOL_CAUSES])

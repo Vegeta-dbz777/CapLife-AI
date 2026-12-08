@@ -23,7 +23,8 @@ temperature a temperature change scales remaining life by exactly that factor:
 
 **Life limit.** However cool and lightly loaded, no capacitor lasts for ever: the seal and electrolyte age
 whatever the temperature, and makers cap their own life estimates (Chemi-Con at 15 years). Total life is therefore
-capped at about 15 years (``LIFE_LIMIT_H``: 10th, 50th and 90th percentiles), applied on top of the Arrhenius
+capped at 15 years (``LIFE_LIMIT_H``: 14, 15 and 16 years for the 10th, 50th and 90th percentiles), applied on
+top of the Arrhenius
 prediction; it only matters where the Arrhenius law alone would give longer.
 
 The app uses the default activation energy in the background; the simulated training capacitors carry their
@@ -67,8 +68,10 @@ DEFAULT_RATED_LIFE_H = REFERENCE_LIFE_H
 # The life limit: total life (h) at which a capacitor ages out whatever its conditions, as 10th, 50th and 90th
 # percentiles: median 15 years (Chemi-Con's cap on its life estimates), log spread 0.15.
 LIFE_LIMIT_MEDIAN_H = 15 * 8760.0
-LIFE_LIMIT_SPREAD = 0.15
-LIFE_LIMIT_H = tuple(LIFE_LIMIT_MEDIAN_H * float(np.exp(z * LIFE_LIMIT_SPREAD)) for z in (-1.2816, 0.0, 1.2816))
+# 10th, 50th and 90th percentiles of the age limit: 14, 15 and 16 years.
+LIFE_LIMIT_H = (14 * 8760.0, LIFE_LIMIT_MEDIAN_H, 16 * 8760.0)
+# The lognormal spread (log space) that puts 80% of capacitors between 14 and 16 years.
+LIFE_LIMIT_SPREAD = float(np.log(16 / 14) / (2 * 1.2816))
 
 
 def acceleration(temperature_c, ea_ev, reference_c):

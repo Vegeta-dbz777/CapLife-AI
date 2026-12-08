@@ -42,9 +42,11 @@ def test_datasheet_rated_life_and_life_limit():
     assert np.isclose(arrhenius.life_factor(3000.0, 125.0), 4000.0 / (3000.0 * arrhenius.acceleration(125.0, 0.72, 105.0)))
     # Both clocks scale with the rated life alike.
     assert np.isclose(arrhenius.gas_rate(85.0, 0.8, rated_life_h=8000.0), arrhenius.gas_rate(85.0, 0.8) * 0.5)
-    # The age limit: median 15 years, 80% range about 12-18 years.
+    # The age limit: median 15 years, 80% range 14-16 years, and the spread that draws it.
     low, mid, high = (h / 8760 for h in arrhenius.LIFE_LIMIT_H)
-    assert np.isclose(mid, 15.0) and 12.0 < low < 13.0 and 17.5 < high < 18.5
+    assert np.allclose([low, mid, high], [14.0, 15.0, 16.0])
+    assert np.isclose(15.0 * np.exp(1.2816 * arrhenius.LIFE_LIMIT_SPREAD), 16.0, rtol=0.005)
+    assert np.isclose(15.0 * np.exp(-1.2816 * arrhenius.LIFE_LIMIT_SPREAD), 14.0, rtol=0.005)
 
 
 def test_life_limit_caps_each_percentile_less_the_age():

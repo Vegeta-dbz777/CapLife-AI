@@ -1284,7 +1284,7 @@ def _model_card(measured: tuple[str, ...]) -> None:
         "conditions (taken to continue) and remaining life is whichever comes first (10th, 50th and 90th "
         "percentiles). Below the rated temperature, a temperature change therefore changes remaining life by exactly "
         "the Arrhenius factor, whichever way the life ends. On top, total life is capped at an age limit of about "
-        "15 years (80% range about 12–18 years), as manufacturers cap their life formulas: however cool and lightly "
+        "15 years (80% range 14–16 years), as manufacturers cap their life formulas: however cool and lightly "
         "loaded, the seal and electrolyte do not last for ever. Without a recorded temperature, both clocks are "
         "real hours. During training, indicators and conditions were hidden at "
         "random, so the same network predicts from any combination of them.\n"
