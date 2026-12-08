@@ -520,6 +520,24 @@ def test_failed_capacitors_are_marked_failed_and_left_out_of_attention():
     assert any("DEMO_02 failed at" in message.value for message in app.info)
 
 
+def test_a_capacitor_past_its_limit_counts_as_failed_not_running():
+    from caplife.six_rul import example_fleet
+    app = open_workspace("Monitor and Predict")
+    measurements, _ = example_fleet()
+    # DEMO_01's capacitance falls past its 20% limit at the newest reading; no Actual_failure_h column.
+    newest = measurements.loc[measurements["Cap_ID"].eq("DEMO_01"), "Hours"].max()
+    worn = measurements["Cap_ID"].eq("DEMO_01") & measurements["Hours"].eq(newest)
+    first = measurements.loc[measurements["Cap_ID"].eq("DEMO_01"), "Capacitance_uF"].iloc[0]
+    payload = measurements.assign(Capacitance_uF=measurements["Capacitance_uF"].mask(worn, 0.7 * first))
+    app.get("file_uploader")[0].upload("worn.csv", payload.to_csv(index=False).encode(), "text/csv").run()
+    assert not app.exception, app.exception
+    fleet = app.dataframe[0].value.set_index("Capacitor")
+    assert fleet.loc["DEMO_01", "Status"] == "End of life"
+    assert metric(app, "Failed") == "1" and metric(app, "Still Running") == str(len(fleet) - 1)
+    running = fleet.drop("DEMO_01")["Probable Remaining Life (h)"].min()
+    assert metric(app, "Shortest Life Left") != "0 h" and running > 0
+
+
 def test_the_page_is_kept_in_the_web_address():
     app = AppTest.from_file(APP, default_timeout=120)
     app.query_params["workspace"] = "train"  # e.g. after a refresh, or the app restarting
