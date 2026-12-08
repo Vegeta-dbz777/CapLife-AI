@@ -1127,12 +1127,13 @@ class SixRULModel:
         return bare if variant == 0 else np.maximum(np.maximum(recorded, lifeless), bare)
 
     def assess(self, readings: pd.DataFrame, measured: tuple[str, ...] | None = None,
-               limits: dict | None = None) -> pd.DataFrame:
+               limits: dict | None = None, cap: bool = True) -> pd.DataFrame:
         """Health and remaining life at every reading from the third onward, each using only past readings.
 
         Only the ``measured`` indicators (default: those present in every reading) are used; the
         health columns of the others are NaN. ``limits`` are the user's end-of-life limits
-        (defaults for any not given).
+        (defaults for any not given). ``cap=False`` leaves out the age limit, for a caller that applies it
+        itself (``operating_conditions.as_if_always``).
         """
         readings, measured = self._prepare(readings, measured)
         used = limit_used(readings, limits)[list(measured)]
@@ -1151,8 +1152,9 @@ class SixRULModel:
             nearest = seen.to_numpy()[MIN_READINGS - 1:].max(axis=1)
             pad = self.interval_pad(readings, key, nearest)
             low, mid, high = padded_hours(q, pad)
-            low, mid, high = cap_at_life_limit(readings["Hours"].to_numpy(dtype=float)[MIN_READINGS - 1:],
-                                               low, mid, high)
+            if cap:
+                low, mid, high = cap_at_life_limit(readings["Hours"].to_numpy(dtype=float)[MIN_READINGS - 1:],
+                                                   low, mid, high)
         for index in range(len(readings)):
             fractions = used.iloc[index]
             row = {"Hours": float(readings.loc[index, "Hours"])}

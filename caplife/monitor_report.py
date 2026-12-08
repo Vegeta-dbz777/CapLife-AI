@@ -103,7 +103,7 @@ def _detail(report: MonitorReport) -> list[tuple[str, str]]:
                  ("80% range", f"{float(last['RUL_low_h']):,.0f} – {float(last['RUL_high_h']):,.0f} h"),
                  ("Predicted end-of-life age", _hours(float(last["Hours"]) + float(last["RUL_median_h"])))]
     if report.changed_conditions:
-        rows.append(("Operating conditions", "changed by the user from the latest reading on (see Conditions)"))
+        rows.append(("Operating conditions", "changed by the user; predictions as if the capacitor had always run at them (see Conditions)"))
     return rows
 
 

@@ -115,6 +115,53 @@ def test_a_temperature_change_below_the_rating_scales_remaining_life_by_exactly_
     assert checked >= 4
 
 
+def test_as_if_always_scales_the_whole_life_by_exactly_the_arrhenius_factor():
+    """With constant recorded conditions, had the capacitor always run 10 °C hotter its predicted end-of-life age is
+    exactly the recorded one times the Arrhenius factor; remaining life is that less its age, health follows."""
+    model = SixRULModel(ARTIFACT)
+    measurements, _ = simulate_fleet(12, seed=41)
+    checked = 0
+    for _, readings in measurements.groupby("Cap_ID"):
+        readings = readings.iloc[:8].reset_index(drop=True)
+        held = conditions.latest(readings)
+        if not 60.0 <= held["Ambient_C"] <= 90.0:
+            continue
+        readings = readings.assign(**{column: held[column] for column in CONDITION_COLUMNS if column in readings})
+        planned = {"Ambient_C": float(held["Ambient_C"]) + 10.0}
+        factor = conditions.aging_rule_factor(held, planned)
+        assert 0.45 < factor < 0.56  # about half for 10 °C
+        ages = conditions.equivalent_ages(readings, planned)
+        assert np.allclose(ages, readings["Hours"] * factor)
+        base = model.assess(readings, cap=False).iloc[-1]
+        if not base["Hours"] + base["RUL_high_h"] < arrhenius.LIFE_LIMIT_H[0]:
+            continue
+        table = model.assess(conditions.with_planned(readings, planned), cap=False)
+        always = conditions.as_if_always(table, [*table["Hours"].iloc[:-1], ages[-1]]).iloc[-1]
+        for column in ("RUL_low_h", "RUL_median_h", "RUL_high_h"):
+            end = always["Hours"] + always[column]
+            expected = (base["Hours"] + base[column]) * factor
+            assert np.isclose(end, expected, rtol=1e-3) or (always[column] == 0 and expected <= base["Hours"])
+        assert np.isclose(always["Overall_health_pct"],
+                          100 * always["RUL_median_h"] / (always["Hours"] + always["RUL_median_h"]))
+        checked += 1
+    assert checked >= 3
+
+
+def test_as_if_always_caps_at_the_age_limit_and_floors_at_zero():
+    table = pd.DataFrame({"Hours": [50_000.0, 50_000.0], "End_of_life_reached": [False, False],
+                          "RUL_low_h": [200_000.0, 1_000.0], "RUL_median_h": [300_000.0, 2_000.0],
+                          "RUL_high_h": [400_000.0, 3_000.0], "Overall_health_pct": [80.0, 80.0]})
+    # Row 0: a cool capacitor whose state was reached at 60,000 h: capped at 14/15/16 years.
+    # Row 1: a hot one whose state would have been reached at 20,000 h: its whole life would end before 50,000 h.
+    out = conditions.as_if_always(table, [60_000.0, 20_000.0])
+    assert np.allclose(out.loc[0, ["RUL_low_h", "RUL_median_h", "RUL_high_h"]].to_numpy(dtype=float),
+                       np.array(arrhenius.LIFE_LIMIT_H) - 50_000.0)
+    assert (out.loc[1, ["RUL_low_h", "RUL_median_h", "RUL_high_h"]] == 0).all() and out.loc[1, "Overall_health_pct"] == 0
+    # Its own age where nothing changed: only the age limit applies.
+    same = conditions.as_if_always(table, table["Hours"])
+    assert same.loc[1, "RUL_median_h"] == 2_000.0
+
+
 def _rule(core_before, core_after, voltage_before=1.0, voltage_after=1.0, ea=0.72, extra_after=1.0):
     """The aging law's factor: Arrhenius x (V/V_rated)^2, before over after."""
     rate = lambda core, v, extra=1.0: float(arrhenius.acceleration(core, ea, 105.0)) * extra * v ** 2
