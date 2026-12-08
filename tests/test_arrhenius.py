@@ -131,24 +131,57 @@ def test_an_ambient_entered_later_is_not_carried_back_into_the_aging_clock():
     assert np.isclose(rates[2], arrhenius.acceleration(112.0, 0.88, 105.0) * 2 ** (5 / 3))  # 110 °C ambient
 
 
-def test_every_simulated_capacitor_lasts_1_to_1_15_times_its_rated_life_on_the_datasheet_test():
-    """At its rated temperature (ambient), rated voltage and rated ripple current, each simulated capacitor reaches
-    its first default limit between 1.0 and 1.15 times its datasheet rated life: a 5,000 h part, 5,000-5,750 h."""
+def _life_on_the_datasheet_test(six_sim, device) -> float:
+    """Hours to the first default limit at the rated temperature (ambient), rated voltage and rated ripple current."""
+    core = six_sim.RATED_TEMP_C + six_sim.SIMULATED_RIPPLE_HEATING_K
+    tau = device["tau_rated_h"] / float(arrhenius.wear_acceleration(core, device["ea_wear_ev"], six_sim.RATED_TEMP_C,
+                                                                    six_sim.RATED_TEMP_C))
+    test = {**device, "change_h": np.inf, "tau_h": tau, "tau2_h": tau}
+    for suffix in ("", "2"):
+        test.update({f"ambient{suffix}_C": six_sim.RATED_TEMP_C, f"core{suffix}_C": core,
+                     f"voltage{suffix}_ratio": 1.0, f"ripple{suffix}_ratio": 1.0})
+    hours = np.linspace(0, 8 * device["series_life_h"], 16001)
+    truth = six_sim._state(test, hours)
+    base = {k: v[0] for k, v in truth.items()}
+    ended = lambda i: bool(six_sim.end_of_life_causes(base, {k: v[i] for k, v in truth.items()}))
+    low, high = 0, len(hours) - 1
+    assert ended(high)
+    while high - low > 1:  # every indicator only moves toward its limit
+        middle = (low + high) // 2
+        low, high = (low, middle) if ended(middle) else (middle, high)
+    return float(hours[high])
+
+
+def test_simulated_lives_come_from_chemistry_and_fall_early_or_late_around_the_rated_life():
+    """On the datasheet test a simulated capacitor's life is not tied to its rated life: its series, electrolyte
+    fill, seal and own drift traits move it, so about half end before the rated life and half after, with the same
+    spread by ratio either way (a 5,000 h part: 80% within about 3,200-7,600 h), and some far from it either way."""
     from caplife import six_sim
     rng = np.random.default_rng(5)
-    core = six_sim.RATED_TEMP_C + six_sim.SIMULATED_RIPPLE_HEATING_K
-    for _ in range(40):
+    ratios = []
+    for _ in range(400):
         device = six_sim._device(rng)
-        life = device["rated_life_h"]
-        tau = device["tau_rated_h"] / float(arrhenius.wear_acceleration(core, device["ea_wear_ev"], six_sim.RATED_TEMP_C,
-                                                              six_sim.RATED_TEMP_C))
-        test = {**device, "change_h": np.inf, "tau_h": tau, "tau2_h": tau}
-        for suffix in ("", "2"):
-            test.update({f"ambient{suffix}_C": six_sim.RATED_TEMP_C, f"core{suffix}_C": core,
-                         f"voltage{suffix}_ratio": 1.0, f"ripple{suffix}_ratio": 1.0})
-        hours = np.linspace(0, 1.3 * life, 13001)
-        truth = six_sim._state(test, hours)
-        base = {k: v[0] for k, v in truth.items()}
-        end = next(t for i, t in enumerate(hours)
-                   if i and six_sim.end_of_life_causes(base, {k: v[i] for k, v in truth.items()}))
-        assert 0.999 * life <= end <= 1.15 * life + hours[1], (life, end)
+        ratios.append(_life_on_the_datasheet_test(six_sim, device) / device["rated_life_h"])
+    ratios = np.log(ratios)
+    assert 0.4 <= np.mean(ratios < 0) <= 0.6  # as likely early as late
+    p10, median, p90 = np.percentile(ratios, [10, 50, 90])
+    assert abs(median) < 0.05
+    assert np.log(0.55) < p10 < np.log(0.75) and np.log(1.3) < p90 < np.log(1.8)
+    assert 0.75 < (p90 - median) / (median - p10) < 1.33  # about the same factor either way
+    assert (ratios < np.log(0.6)).any() and (ratios > np.log(1.6)).any()
+
+
+def test_dry_out_takes_the_electrolyte_over_the_rate_it_escapes():
+    from caplife import six_sim
+    base = six_sim.dry_out_tau(5000.0, 0.72)
+    assert np.isclose(six_sim.dry_out_tau(10000.0, 0.72), 2 * base)  # a series that lives twice as long
+    assert np.isclose(six_sim.dry_out_tau(5000.0, 0.72, fill=1.1), 1.1 * base)  # more electrolyte
+    assert np.isclose(six_sim.dry_out_tau(5000.0, 0.72, seal_leak=1.25), base / 1.25)  # a leakier seal
+    # The typical capacitor of the series lasts about its series' life on the endurance test, whatever its
+    # activation energy: the median capacitor lasts exactly that (``UNIT_MEDIAN_CENTRING``).
+    for ea in (0.6, 0.72, 0.85):
+        device = {**six_sim.NOMINAL_TRAITS, "ea_wear_ev": ea, "rated_life_h": 5000.0, "series_life_h": 5000.0,
+                  "rated_temp_c": six_sim.RATED_TEMP_C, "rated_V": 1.0, "rated_ripple_A": 1.0, "ripple_Hz": 120.0,
+                  "tau_rated_h": six_sim.dry_out_tau(5000.0, ea)}
+        life = _life_on_the_datasheet_test(six_sim, device)
+        assert np.isclose(life, 5000.0 * six_sim.UNIT_MEDIAN_CENTRING, rtol=0.01), (ea, life)

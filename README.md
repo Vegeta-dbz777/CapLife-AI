@@ -37,25 +37,20 @@ can change the ambient temperature, applied voltage, ripple current and
 operating frequency of a capacitor to see its life as if it had always run at
 them: the whole life scales by the aging law, so with conditions that age it
 twice as fast (about 10 °C hotter below the rating) the predicted end-of-life
-age halves, and remaining life is that age less the capacitor's age. Where the
-file gives a rated life, that end-of-life age is weighed with the datasheet's own
-figure (1.0–1.15× the rated life on its endurance test, carried to your conditions
-by the same law): carrying a life to another temperature is uncertain, as a
-capacitor's own activation energy differs from the law's, so the readings count
-for more near the recorded conditions and the datasheet near its test
-conditions. Run at its datasheet ratings throughout, a 5,000 h part comes out at
-about 5,000–5,750 h. A change of voltage alone is carried by the law exactly.
-Predictions at the recorded conditions are the model's alone. The
+age halves, and remaining life is that age less the capacitor's age. Nothing
+pulls the result toward the datasheet: a capacitor whose readings show it aging
+faster or slower than its rating keeps its own pace at your conditions too. The
 datasheet ratings come from the file and cannot be changed on the page.
 
 Aging follows the datasheet life formulas capacitor makers publish, worked out
 in the background with no settings to fill in. Each capacitor can carry its
 datasheet **rated temperature** and **rated life** (optional `Rated_Temp_C` and
-`Rated_Life_h` columns; 105 °C is assumed without one): "105 °C, 5,000 h" means at
-least 5,000 h in 105 °C air at rated voltage and rated ripple current.
+`Rated_Life_h` columns; 105 °C is assumed without one): "105 °C, 5,000 h" is the
+maker's figure for 105 °C air at rated voltage and rated ripple current. The app
+does not take it as a promise: a capacitor's own drift decides (see below).
 
-- **Rated life:** it anchors how fast the capacitor should age before its own
-  drift shows it. A part rated for twice the hours ages half as fast, and the
+- **Rated life:** it is only the starting estimate of how fast the capacitor
+  ages; its own drift then shows whether it ages faster or slower. A part rated for twice the hours ages half as fast, and the
   hours count at the part's own rated temperature (3,000 h at 125 °C is far more
   than 3,000 h at 105 °C). Without it the model infers the series from the drift
   alone, and early predictions are wider.
@@ -99,10 +94,18 @@ The network was trained on 57,600 capacitors from a physics-inspired simulator
 Arrhenius equation, AF = exp(Eₐ/k_B · (1/T_ref − 1/T)) with T in kelvin and
 T_ref = 105 °C, times (V/V_rated)², and lowers capacitance and raises ESR and
 leakage. Each simulated capacitor belongs to a series with a datasheet rated
-life between 1,000 and 15,000 h, and is anchored on it: at the rated
+life between 1,000 and 15,000 h, but its life comes from its chemistry, not
+its datasheet. Three physical sources of variation, each equal by ratio either
+way, move it from the rated life: the series itself ages faster or slower than
+it was rated for (80% of series within 1.45× either way), electrolyte dry-out
+takes the electrolyte the capacitor was filled with over the rate its seal lets
+vapour escape (both vary from capacitor to capacitor), and each capacitor has its
+own drift traits and ends at whichever limit it reaches first. At the rated
 temperature, rated voltage and rated ripple current (the datasheet endurance
-test, with 5 K of ripple heating) every capacitor reaches end of life between
-1.0 and 1.15 times its rated life, so a 5,000 h part lasts 5,000–5,750 h there. The simulated capacitors carry no age limit, so the network
+test, with 5 K of ripple heating) half of the capacitors end before their rated
+life and half after: a 5,000 h part, 80% between about 3,200 and 7,600 h, some
+under 2,500 h and some over 10,000 h. 80% of the capacitors of one series end within
+about 1.25× either way of their series' life. The simulated capacitors carry no age limit, so the network
 learns the Arrhenius law alone; the app applies the 15-year age limit on top.
 The simulated capacitors are 105 °C parts run at ambients up to
 105 °C, so the above-rating speed-up never applies to them; the simulator and
@@ -150,8 +153,7 @@ A prediction is the remaining life if the latest conditions hold; a change
 nobody planned cannot be foreseen. A planned change, entered on the page, moves
 the remaining life by the aging law: below the rated temperature, 10 °C cooler or
 warmer changes all three percentiles by exactly the Arrhenius factor (about 1.9×
-and 0.53×), whichever way the life ends, unless the age limit caps it (with a
-rated life in the file, the result is then weighed with the datasheet, above). On 200
+and 0.53×), whichever way the life ends, unless the age limit caps it. On 200
 fresh simulated capacitors whose true end is the earlier of the simulator's end of
 life and an age limit drawn like the app's, the 80% range from capacitance, ESR and
 leakage held the true remaining life 68–77% of the time (by how much of the life had
@@ -185,7 +187,7 @@ These figures hold for the simulator only: the coefficients are illustrative.
 On real capacitors from three public aging studies the built-in model was not
 reliable: in the fast overstress tests (NASA EOS-2 and PoFINN, a few hundred hours
 or less) real capacitors lost capacitance faster than any simulated one, whose lives
-are tied to datasheets of 1,000 h and more, and the model predicted several times too
+mostly last 1,000 h and more, and the model predicted several times too
 long; in the slow NASA ES14 test it predicted too short. The true remaining life was
 rarely inside the 80% range. Monitor and Predict shows the
 numbers under *About the model*. Retrain with
