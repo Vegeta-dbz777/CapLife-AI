@@ -129,3 +129,26 @@ def test_an_ambient_entered_later_is_not_carried_back_into_the_aging_clock():
     rates = aging_rates(frame, {"ea_wear_ev": 0.88})[0][:, 4]
     assert np.allclose(rates[:2], arrhenius.acceleration(100.0, 0.88, 105.0))  # earlier readings: no ambient rule
     assert np.isclose(rates[2], arrhenius.acceleration(112.0, 0.88, 105.0) * 2 ** (5 / 3))  # 110 °C ambient
+
+
+def test_every_simulated_capacitor_lasts_1_to_1_15_times_its_rated_life_on_the_datasheet_test():
+    """At its rated temperature (ambient), rated voltage and rated ripple current, each simulated capacitor reaches
+    its first default limit between 1.0 and 1.15 times its datasheet rated life: a 5,000 h part, 5,000-5,750 h."""
+    from caplife import six_sim
+    rng = np.random.default_rng(5)
+    core = six_sim.RATED_TEMP_C + six_sim.SIMULATED_RIPPLE_HEATING_K
+    for _ in range(40):
+        device = six_sim._device(rng)
+        life = device["rated_life_h"]
+        tau = device["tau_rated_h"] / float(arrhenius.wear_acceleration(core, device["ea_wear_ev"], six_sim.RATED_TEMP_C,
+                                                              six_sim.RATED_TEMP_C))
+        test = {**device, "change_h": np.inf, "tau_h": tau, "tau2_h": tau}
+        for suffix in ("", "2"):
+            test.update({f"ambient{suffix}_C": six_sim.RATED_TEMP_C, f"core{suffix}_C": core,
+                         f"voltage{suffix}_ratio": 1.0, f"ripple{suffix}_ratio": 1.0})
+        hours = np.linspace(0, 1.3 * life, 13001)
+        truth = six_sim._state(test, hours)
+        base = {k: v[0] for k, v in truth.items()}
+        end = next(t for i, t in enumerate(hours)
+                   if i and six_sim.end_of_life_causes(base, {k: v[i] for k, v in truth.items()}))
+        assert 0.999 * life <= end <= 1.15 * life + hours[1], (life, end)

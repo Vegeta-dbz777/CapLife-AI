@@ -391,6 +391,10 @@ def combine(q: np.ndarray, sudden: tuple[float, float] | None) -> tuple[np.ndarr
 class TrainedModel(SixRULModel):
     """A ``SixRULModel`` with fine-tuned networks, the lab's calibration and, optionally, sudden failures."""
 
+    # Learned from the user's own capacitors, which may beat their datasheets by any margin: no datasheet weighing
+    # of what-if predictions.
+    datasheet_prior = False
+
     def __init__(self, base: SixRULModel, net, path_net, adjustment: float, sudden: SuddenModel | None,
                  path_adjust: np.ndarray | None = None, late_adjustment: float | None = None):
         self.metadata = copy.deepcopy(base.metadata)

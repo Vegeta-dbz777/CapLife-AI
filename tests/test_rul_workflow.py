@@ -169,7 +169,8 @@ def test_the_trained_model_answers_for_other_limits(passing, example):
     history = measurements.loc[measurements["Cap_ID"].eq("SYN_RUNNING_2")].reset_index(drop=True)
     remaining = [passing["model"].assess(history, passing["parameters"], {"capacitance_loss_pct": loss})
                  .iloc[-1]["RUL_median_h"] for loss in (15.0, 20.0, 30.0)]
-    assert remaining[0] < remaining[1] < remaining[2]  # a looser limit leaves more life
+    # A looser limit leaves more life, or as much once another parameter (here case expansion) ends it first.
+    assert remaining[0] < remaining[1] <= remaining[2]
     path = passing["model"].forecast(history, remaining[1], passing["parameters"])
     assert set(path["signal"]) == set(passing["parameters"])
 
