@@ -377,12 +377,12 @@ def test_monitor_and_predict_runs_on_a_chosen_trained_model(database, monkeypatc
     assert view.model == "Lab model (trained on Simulated example)"
     assert app.session_state["caplife_six_model_key"] == f"trained:{ALICE['id']}:{model_id}"
     # Every remaining life on the page now comes from the trained model.
-    column = "Probable Remaining Life (h)"
-    assert not view.fleet[column].equals(built_in.fleet[column])
+    assert view.metrics != built_in.metrics and view.fleet_metrics != built_in.fleet_metrics
     assert any(e.label == "About “Lab model” and how well it did on its test" for e in app.expander)
     # Back to the built-in model, the page is as before.
     app.radio(key="caplife_six_model_source").set_value("Built-in model").run()
-    pd.testing.assert_series_equal(app.session_state[REPORT_VIEW].fleet[column], built_in.fleet[column])
+    back = app.session_state[REPORT_VIEW]
+    assert back.metrics == built_in.metrics and back.fleet_metrics == built_in.fleet_metrics
 
 
 def test_choosing_a_trained_model_signed_out_asks_to_sign_in(database, monkeypatch):

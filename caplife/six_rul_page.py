@@ -397,8 +397,6 @@ def _limit_boxes(limits: dict, measured: tuple[str, ...]) -> list[tuple[str, str
             for signal in SIGNALS]
 
 
-PROBABLE_LIFE = "Probable Remaining Life (h)"  # the median remaining life
-EOL_RANGE = "Predicted EOL, 80% Range"  # the 80% range of the age at end of life
 FAILED = "Failed"  # the file records an actual failure age: out of service, so not planned for
 LIMIT_MET = "Limit already met"  # no prediction to check: a limit was met by the latest reading
 
@@ -422,7 +420,8 @@ def _failure_check(actual: float | None, last: pd.Series) -> str:
 
 def _fleet_table(results: dict, actual: dict | None = None, recorded: dict | None = None,
                  limits: dict | None = None) -> pd.DataFrame:
-    """One row per capacitor. ``recorded`` holds the assessments with the recorded operating conditions, where
+    """One row per capacitor: its health and status, not its predicted remaining life or end-of-life age (those are
+    under Capacitor detail, one capacitor at a time). ``recorded`` holds the assessments with the recorded operating conditions, where
     they differ (planned conditions): an actual failure age is checked against those, not against a what-if."""
     rows = []
     for device, (_, assessment) in results.items():
@@ -438,13 +437,7 @@ def _fleet_table(results: dict, actual: dict | None = None, recorded: dict | Non
             "Limiting Indicator": last["Limiting_indicator"],
             "Status": FAILED if failed else _status(last["Overall_health_pct"],
                                                     bool(last["End_of_life_reached"]) or _past_end(last)),
-            PROBABLE_LIFE: last["RUL_median_h"] if has_rul else np.nan,
-            "Remaining Life, 80% Range (h)": (f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f}"
-                                              if has_rul else f"Needs {MIN_READINGS} readings"),
-            "Predicted EOL Age (h)": _eol(last) if has_rul else np.nan,
-            EOL_RANGE: (f"{_eol(last, 'low'):,.0f} – {_eol(last, 'high'):,.0f}"
-                        if has_rul else ""),
-        }
+        }  # no remaining-life or end-of-life columns: they would give each capacitor's answer at a glance
         if actual:  # the file records actual failure ages: check the predictions against them
             row["Actual Failure Age (h)"] = (f"{actual[str(device)]:,.0f}" if str(device) in actual
                                              else "")  # blank while it is still in service
@@ -1539,7 +1532,8 @@ def render() -> None:
                       "conditions, set under Capacitor detail.")
     # Failed: an actual failure age in the file, or a latest reading that already meets a limit.
     out_of_service = fleet["Status"].isin([FAILED, END_OF_LIFE])
-    shortest = fleet.loc[~out_of_service, PROBABLE_LIFE].min()
+    life = {device: assessment.iloc[-1].get("RUL_median_h", np.nan) for device, (_, assessment) in results.items()}
+    shortest = fleet.loc[~out_of_service, "Capacitor"].map(life).astype(float).min()
     failed = int(out_of_service.sum())
     fleet_metrics = [("Capacitors", f"{len(fleet)}"), ("Still Running", f"{len(fleet) - failed}"),
                      ("Failed", f"{failed}"), ("Shortest Life Left", _hours(shortest))]
@@ -1560,12 +1554,6 @@ def render() -> None:
     for card, (name, value) in zip(cards, fleet_metrics):
         card.metric(name, value, help=tips.get(name))
     config = {"Capacitor": st.column_config.TextColumn(pinned=True),  # stays visible when swiping sideways on a phone
-              PROBABLE_LIFE: st.column_config.NumberColumn(
-                  format="%.0f", help="The most likely remaining life (median), from the latest reading."),
-              "Predicted EOL Age (h)": st.column_config.NumberColumn(format="%.0f"),
-              EOL_RANGE: st.column_config.TextColumn(
-                  help="The 80% range of the age at which the capacitor reaches end of life: its latest reading "
-                       "plus the remaining life's 80% range."),
               "Status": st.column_config.TextColumn(
                   help="Good, Watch or Critical by overall health; End of life once a limit is met. Failed: the "
                        "file gives an actual failure age, so the capacitor is out of service."),
