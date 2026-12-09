@@ -5,9 +5,9 @@ commas as European Excel writes them, UTF-8 or Windows encodings) and Excel
 .xlsx files. Recognises common variations of the column names, treats markers
 such as "n/a" or "-" as missing, converts time in days, weeks or months to
 hours, and detects gauge pressure. Rows that cannot be used (no capacitor ID,
-no time, negative time, a repeated reading) are left out rather than rejecting
-the whole file. Every adjustment is reported in plain language, and no
-measurement is ever invented.
+no time, negative time) are left out rather than rejecting the whole file, and
+repeat measurements of a capacitor at the same time are averaged. Every
+adjustment is reported in plain language, and no measurement is ever invented.
 """
 from __future__ import annotations
 
@@ -236,11 +236,19 @@ def read_measurement_file(payload: bytes, filename: str | None = None, time_unit
 
     duplicated = frame.duplicated(["Cap_ID", "Hours"], keep="first")
     if duplicated.any():
+        # Repeat measurements at one inspection are averaged: the average of n readings carries about 1/sqrt(n) of
+        # one reading's noise, and reading noise is what most limits how precisely remaining life can be known
+        # (halving it narrowed the best possible 80% range by about a tenth in simulation).
         examples = frame.loc[duplicated, ["Cap_ID", "Hours"]].head(3)
         shown = ", ".join(f"{row.Cap_ID} at {row.Hours:g} h" for row in examples.itertuples())
-        notes.append(f"Kept only the first of {int(duplicated.sum())} repeated reading(s) for the same capacitor and "
-                     f"time ({shown}{' …' if duplicated.sum() > 3 else ''}).")
-        frame = frame.loc[~duplicated].reset_index(drop=True)
+        notes.append(f"Averaged {int(duplicated.sum())} repeated reading(s) with the reading taken at the same capacitor "
+                     f"and time ({shown}{' …' if duplicated.sum() > 3 else ''}): repeat measurements at an inspection "
+                     "make it more precise.")
+        numeric = [column for column in frame.columns if column in NUMERIC_COLUMNS and column != "Hours"]
+        other = [column for column in frame.columns if column not in numeric and column not in ("Cap_ID", "Hours")]
+        frame = (frame.groupby(["Cap_ID", "Hours"], sort=False, as_index=False)
+                 .agg({**{column: "mean" for column in numeric}, **{column: "first" for column in other}})
+                 [list(frame.columns)])
 
     if "Pressure_Abs_kPa" in frame and frame["Pressure_Abs_kPa"].notna().any():
         first = frame.dropna(subset=["Pressure_Abs_kPa"]).sort_values("Hours").groupby("Cap_ID")["Pressure_Abs_kPa"].first()

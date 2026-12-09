@@ -134,43 +134,52 @@ limits drawn at random from the ranges the app allows (30% kept the defaults),
 and every limit is an input to the network, so it predicts the time to the
 limits a user sets. On 2,000 further simulated capacitors with the default limits
 (lives are long at the cooler temperatures, so errors are given in hours and as a share
-of the true remaining life):
+of the true remaining life), at every reading whose operating conditions hold until end
+of life (a prediction is the remaining life if the latest conditions hold; see below):
 
 | Parameters | Typical error, with conditions | Without conditions | True RUL inside 80% range | Trend line |
 |---|---|---|---|---|
-| All six | 4,304 h (12%) | 4,381 h (13%) | 76% | 14,581 h |
-| Capacitance, ESR, leakage | 5,572 h (14%) | 5,319 h (15%) | 76% | 16,807 h |
-| Capacitance, ESR | 6,576 h (16%) | 6,030 h (16%) | 77% | 18,489 h |
-| Capacitance only | 10,525 h (26%) | 9,283 h (23%) | 79% | 26,598 h |
+| All six | 2,395 h (9%) | 2,836 h (10%) | 80% | 9,186 h |
+| Capacitance, ESR, leakage | 3,229 h (11%) | 3,622 h (12%) | 81% | 10,777 h |
+| Capacitance, ESR | 3,888 h (12%) | 4,285 h (14%) | 83% | 12,176 h |
+| Capacitance only | 7,148 h (21%) | 7,486 h (22%) | 84% | 19,589 h |
 
-Without the rated life the typical error is about the same (12%, 15%, 17%, 27%):
+Without the rated life the typical error is about the same (9%, 11%, 13%, 23%):
 the rated life only sets the starting estimate, and each capacitor's own drift
 decides. Knowing the recorded conditions barely changes the typical error (with
 capacitance and ESR alone it is even slightly higher), because the drift already
 shows how fast a capacitor ages and most of the spread is its own chemistry; the
-conditions matter for what happens next, when they change or are planned to. With the
-default limits the 80% range comes out slightly narrow (76–79% across the 63
-combinations with conditions recorded, 80–84% without), because it
-is calibrated on capacitors with a mix of user limits. These test lives are the
-simulator's, without the age limit.
+conditions matter for what happens next, when they change or are planned to. Across
+the 63 combinations the 80% range held the true value 80–84% of the time with
+conditions recorded and 81–87% without. These test lives are the simulator's,
+without the age limit.
 
 A prediction is the remaining life if the latest conditions hold; a change
-nobody planned cannot be foreseen. A planned change, entered on the page, moves
+nobody planned cannot be foreseen. So the 80% range is calibrated on readings whose
+conditions do hold until end of life. Half the simulated capacitors move to new
+conditions part-way through life, unannounced; at the readings with such a change
+still ahead (a quarter of the test readings above) the true remaining life was inside
+the range only 24% of the time. Calibrating on those as well made every steady
+capacitor's range wider than it promised: it held their true value 91% of the time
+instead of 80%, and was about 12% wider. A planned change, entered on the page, moves
 the remaining life by the aging law: below the rated temperature, 10 °C cooler or
 warmer changes all three percentiles by exactly the Arrhenius factor (about 1.9×
 and 0.53×), whichever way the life ends, unless the age limit caps it. On 300
 fresh simulated capacitors whose true end is the earlier of the simulator's end of
-life and an age limit drawn like the app's, the 80% range from capacitance, ESR and
-leakage held the true remaining life 72–80% of the time (by how much of the life had
-passed). It narrows as readings arrive: its high end of life was typically 2.2× its
-low end at a tenth of the life (about the spread of the whole population, since a
-fresh capacitor has shown little of its own), 1.7× at a fifth, 1.3× at 40%, 1.14× at
-70% and 1.12× at 90%. Without the rated life it held the true value 75–90% of the
-time, and was 2.6× wide at a tenth of the life and 1.8× at a fifth, then the same.
+life and an age limit drawn like the app's, at the readings whose conditions hold, the
+80% range from all six parameters held the true remaining life 78–93% of the time (by
+how much of the life had passed; the most at a tenth of the life). It narrows as
+readings arrive: its high end of life was typically 1.9× its low end at a tenth of the
+life (about the spread of the whole population, since a fresh capacitor has shown
+little of its own), 1.45× at a fifth, 1.16× at 40%, 1.14× at 70% and 1.09× at 90%
+(late in life often the age limit's own spread). Without the rated life it held the
+true value 80–91% of the time, and was 2.2× wide at a tenth of the life and 1.5× at a
+fifth, then the same.
 
 On 2,000 more with random limits (half of them inspected again in the last 3% of
-their life), the typical error with all six is 2,673 h (14%) and the 80% range held
-the true value 80–83% of the time across all 63 combinations. Within 5% of a limit
+their life), at the readings whose conditions hold, the typical error with all six is
+1,789 h (11%) and the 80% range held the true value 80–84% of the time across all 63
+combinations. Within 5% of a limit
 the range is calibrated separately (Mondrian conformal prediction): it held the
 true value 79% of the time, with a typical error of 671 h, and the page says
 when a parameter is that close. A looser limit never shortens the predicted
@@ -197,7 +206,7 @@ reliable. It reads the pace of aging from the drift itself (during training, hal
 the examples without a recorded temperature, redrawn every pass, had their time
 scale made up to 300× faster or 3× slower), so on the PoFINN overstress test its typical
 error was 29% of the true remaining life, below the trend line's 39%, and the true
-value was inside the 80% range 64% of the time. In the faster NASA EOS-2 test real
+value was inside the 80% range 67% of the time. In the faster NASA EOS-2 test real
 capacitors lost capacitance within tens of hours, faster than any simulated one, and
 the model's typical prediction was 217 h against a true 47 h; in the slow NASA ES14
 test it was 242 h against a true 899 h. In both the true value was rarely inside the

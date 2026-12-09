@@ -1,5 +1,6 @@
 from io import BytesIO
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -55,6 +56,16 @@ def test_missing_markers_bad_rows_and_repeats_are_handled_without_rejecting_the_
     joined = " ".join(notes)
     assert "'n/a' or '-'" in joined and "without a capacitor ID" in joined and "negative time" in joined
     assert "repeated reading" in joined and "B at 100 h" in joined
+
+
+def test_repeat_measurements_at_one_inspection_are_averaged():
+    repeat = ROWS.iloc[[0]].assign(Capacitance_uF=ROWS["Capacitance_uF"].iloc[0] + 2.0, ESR_ohm=np.nan)
+    frame, notes = read(pd.concat([ROWS, repeat]).to_csv(index=False).encode())
+    assert len(frame) == len(ROWS)
+    first = frame.loc[(frame["Cap_ID"] == ROWS["Cap_ID"].iloc[0]) & (frame["Hours"] == ROWS["Hours"].iloc[0])].iloc[0]
+    assert first["Capacitance_uF"] == pytest.approx(ROWS["Capacitance_uF"].iloc[0] + 1.0)
+    assert first["ESR_ohm"] == pytest.approx(ROWS["ESR_ohm"].iloc[0])  # a missing repeat does not count
+    assert any("Averaged 1 repeated reading" in note for note in notes)
 
 
 def test_gauge_pressure_is_detected_or_follows_the_choice():

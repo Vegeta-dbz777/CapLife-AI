@@ -1,5 +1,5 @@
 {
-  "model_fingerprint": "240b372fce8e1bc8",
+  "model_fingerprint": "b8b773f37ca63a64",
   "studies": [
     {
       "study": "NASA EOS-2",
@@ -39,9 +39,9 @@
       "median_absolute_error_h": 30.679703521728968,
       "median_relative_error": 0.2882462141578771,
       "trend_median_relative_error": 0.3858858858858885,
-      "interval_coverage": 0.6404494382022472,
-      "share_failed_before_range": 0.1348314606741573,
-      "share_failed_after_range": 0.2247191011235955
+      "interval_coverage": 0.6741573033707865,
+      "share_failed_before_range": 0.12359550561797752,
+      "share_failed_after_range": 0.20224719101123595
     },
     {
       "study": "NASA ES14",
