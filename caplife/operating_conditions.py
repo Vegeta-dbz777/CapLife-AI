@@ -21,7 +21,7 @@ PLANNED_INPUTS = (
     ("Ripple_A", "Ripple current", "A", 0.05),
     ("Ripple_Hz", "Operating frequency", "Hz", 100.0),
 )
-PLANNED_ROW = 4  # boxes per row on the page
+PLANNED_ROW = 2  # boxes per row on the page: two rows of two
 # The datasheet ratings: set by the manufacturer, so the page shows them from the file and never lets them change.
 RATING_INPUTS = (
     ("Rated_Temp_C", "Rated temperature", "°C"),
