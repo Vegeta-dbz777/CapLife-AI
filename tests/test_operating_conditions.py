@@ -120,7 +120,7 @@ def test_as_if_always_scales_the_whole_life_by_exactly_the_arrhenius_factor():
     exactly the recorded one times the Arrhenius factor; remaining life is that less its age, health follows (the
     network's prediction, by the aging law alone)."""
     model = SixRULModel(ARTIFACT)
-    measurements, _ = simulate_fleet(12, seed=41)
+    measurements, _ = simulate_fleet(12, seed=45)
     checked = 0
     for _, readings in measurements.groupby("Cap_ID"):
         readings = readings.iloc[:8].reset_index(drop=True)

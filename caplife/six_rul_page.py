@@ -1418,10 +1418,11 @@ def _real_capacitor_section() -> None:
         "True RUL inside 80% range": st.column_config.NumberColumn(format="percent"),
     })
     st.markdown(
-        "**The built-in model is not reliable on these real capacitors.** In the two fast overstress tests "
-        "(NASA EOS-2 and PoFINN), real capacitors lost capacitance within tens to a few hundred hours, faster "
-        "than any simulated capacitor, which mostly last 1,000 h and more, and the model "
-        "predicted several times too long. In the slow NASA ES14 test, it predicted too short. The true remaining "
+        "**The built-in model is not reliable on these real capacitors.** It reads the pace of aging from the "
+        "drift itself, so on the PoFINN overstress test it did better than the trend line and the true remaining "
+        "life was inside the 80% range for about two thirds of the readings. In the faster NASA EOS-2 test, real "
+        "capacitors lost capacitance within tens of hours, faster than any simulated one, and the model predicted "
+        "several times too long. In the slow NASA ES14 test it predicted too short. In both the true remaining "
         "life was rarely inside the 80% range. To get reliable forecasts for your "
         "capacitors, train the model on Train The AI with readings and failures from the same capacitor type and "
         "conditions. Its test then shows how well it does on them.")
@@ -1783,8 +1784,8 @@ def render() -> None:
         if pd.notna(last.get("Sudden_failure_chance", np.nan)):
             detail += (f" Chance its life ends in a sudden failure (open circuit, short, vent) rather than at a limit: "
                        f"{last['Sudden_failure_chance']:.0%}.")
-        coverage = ("about 80% of the time on simulated test capacitors, but rarely on real ones from public aging "
-                    "studies (see About the model)" if not trained else
+        coverage = ("about 80% of the time on simulated test capacitors, but less often on real ones from public "
+                    "aging studies (see About the model)" if not trained else
                     f"for {trained['scores']['trained']['inside']:.0%} of the failures on the test capacitors of "
                     f"“{trained['name']}”")
         helps = [detail, f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f} h. The true remaining life fell "
