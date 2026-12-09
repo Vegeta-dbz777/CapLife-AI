@@ -266,6 +266,12 @@ def test_monitor_what_if_past_end_of_life_shows_when_it_would_have_ended():
     row = fleet.loc[fleet["Capacitor"].astype(str) == str(device)].iloc[0]
     assert row["Status"] == "End of life" and row["Predicted EOL Age (h)"] == end
     assert not any("Predicted parameter trends" in m.value for m in app.markdown)  # nothing left to forecast
+    # Its gold points say so in their pop-ups: "Already failed" and 0, not "8,760 – 8,760" and "0 – 0".
+    from caplife import six_rul_page as page
+    chart = app.session_state[page.REPORT_VIEW].sections[-1].charts[0][1].to_dict()
+    gold = [row for rows in chart["datasets"].values() for row in rows
+            if row.get("point") == "Prediction for Changed Condition"]
+    assert gold and all(row["failure"] == page.ALREADY_FAILED and row["range"] == "0" for row in gold)
 
 
 def test_train_the_ai_example_passes_without_forecasting():

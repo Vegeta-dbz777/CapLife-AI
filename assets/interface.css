@@ -987,11 +987,25 @@
 /* Chart pop-ups: show each label in full ("EOL for Recorded Condition (h)") rather than cutting it short. */
 #vg-tooltip-element td.key { max-width: none !important; white-space: nowrap; }
 
-/* Monitor and Predict: the five remaining-life cards share one row, so their figures are a little smaller and
+/* Monitor and Predict: the five remaining-life cards share one row: their figures size to the card and
    their labels wrap instead of being cut short. */
+.st-key-caplife_six_life_cards [data-testid="stMetric"] {
+  container-type: inline-size;  /* the figures size to the card, so the longest range still fits */
+}
 .st-key-caplife_six_life_cards [data-testid="stMetricValue"],
 .st-key-caplife_six_life_cards [data-testid="stMetricValue"] p {
-  font-size: 1.6rem;
+  font-size: clamp(1.6rem, 14cqi, 2.4rem);
+  line-height: 1.15;
+}
+.st-key-caplife_six_life_cards [data-testid="stMetricLabel"] p {
+  font-size: .95rem;
+}
+.st-key-caplife_six_life_cards [data-testid="stMetricDelta"],
+.st-key-caplife_six_life_cards [data-testid="stMetricDelta"] * {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+  font-size: .9rem;
 }
 .st-key-caplife_six_life_cards [data-testid="stMetricLabel"],
 .st-key-caplife_six_life_cards [data-testid="stMetricLabel"] * {
@@ -1007,4 +1021,11 @@
 }
 .st-key-caplife_six_life_cards [data-testid="stColumn"] [data-testid="stElementContainer"] {
   flex: 1 1 auto;
+}
+/* On a phone the cards stack as compact rows (label left, figure right): figures as the other cards there. */
+@media (max-width: 640px) {
+  .st-key-caplife_six_life_cards [data-testid="stMetricValue"],
+  .st-key-caplife_six_life_cards [data-testid="stMetricValue"] p {
+    font-size: 1.45rem;
+  }
 }
