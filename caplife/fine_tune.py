@@ -291,10 +291,14 @@ def fine_tune(base: SixRULModel, data: dict, replay: dict, seed: int = 7, epochs
             sim_keep = six_rul._random_masks(rng, len(batch))
             sim_conditions = six_rul._random_condition_masks(rng, len(batch))
             picked = sim.numpy()
-            sim_x = torch.from_numpy(hide_indicators(replay["x"][picked], sim_keep, sim_conditions,
-                                                     replay["varying"][picked]))
             picked_targets = {key: replay[key][picked] for key in ("y_wear", "y_gas", "reached")}
-            sim_y = torch.from_numpy(six_rul._targets(picked_targets, "mechanisms", sim_conditions))
+            # The simulated replay as the built-in model learned it, time scale included (``rescale_time``); the
+            # lab's own capacitors keep theirs: their hours are what the model is being trained on.
+            sim_x, sim_y = six_rul.rescale_time(
+                hide_indicators(replay["x"][picked], sim_keep, sim_conditions, replay["varying"][picked]),
+                six_rul._targets(picked_targets, "mechanisms", sim_conditions).copy(), "mechanisms", sim_conditions,
+                rng)
+            sim_x, sim_y = torch.from_numpy(sim_x), torch.from_numpy(sim_y)
             opt.zero_grad()
             loss = (_lab_loss(net(x[batch]), rate[batch], gas_rate[batch], y[batch], observed[batch],
                               mechanism[batch], weight[batch])
@@ -390,10 +394,6 @@ def combine(q: np.ndarray, sudden: tuple[float, float] | None) -> tuple[np.ndarr
 
 class TrainedModel(SixRULModel):
     """A ``SixRULModel`` with fine-tuned networks, the lab's calibration and, optionally, sudden failures."""
-
-    # Learned from the user's own capacitors, which may beat their datasheets by any margin: no datasheet weighing
-    # of what-if predictions.
-    datasheet_prior = False
 
     def __init__(self, base: SixRULModel, net, path_net, adjustment: float, sudden: SuddenModel | None,
                  path_adjust: np.ndarray | None = None, late_adjustment: float | None = None):
@@ -522,7 +522,7 @@ def train(histories: dict, labels: dict, modes: dict, training: list, signals: t
 
 # Bump when the model inputs or the package layout change; older packages then ask to be trained again.
 MODEL_FORMAT = 4  # 2: Arrhenius aging time and activation energies; 3: separate wear-out and gas clocks;
-# 4: datasheet-anchored aging (rated life, voltage squared, one Arrhenius law for both clocks, 15-year cap)
+# 4: rated-life-scaled aging clock (rated life, voltage squared, one Arrhenius law for both clocks, 15-year cap)
 
 
 class ModelFormatError(ValueError):

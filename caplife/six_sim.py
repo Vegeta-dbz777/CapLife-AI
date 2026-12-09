@@ -9,8 +9,8 @@ illustration and none is calibrated against a real capacitor series:
   energy, drawn per capacitor:
   * wear-out (electrolyte loss and the oxide degradation with it) lowers capacitance
     and raises ESR and leakage current; it runs at the Arrhenius factor relative to a
-    105 °C core (Ea 0.6-0.85 eV, about 2x per 10 °C) times (V / V_rated)^2, scaled by the
-    capacitor's datasheet rated life (1,000-15,000 h series);
+    105 °C core (Ea 0.6-0.85 eV, about 2x per 10 °C) times (V / V_rated)^2, at a speed set by
+    the capacitor's chemistry (its series' life, electrolyte fill and seal; see below);
   * gas: the leakage current generates hydrogen, and so internal pressure and case
     expansion, at a rate that follows the same Arrhenius factor as wear-out (and the voltage
     ratio), so a temperature change scales both ways life ends alike.
@@ -20,10 +20,22 @@ illustration and none is calibrated against a real capacitor series:
   Ripple current heats the core by about 5 K at the rated ripple current; at higher
   operating frequencies ESR is lower, so the same current heats less (up to 1.4 times
   the rated current for the same heating at 10 kHz and above).
-- Each capacitor's life is anchored on its datasheet: at the rated temperature, rated
-  voltage and rated ripple current (the datasheet endurance test) every capacitor
-  reaches end of life between 1.0 and 1.15 times its rated life (5,000-5,750 h for a
-  5,000 h part).
+- Each capacitor's life comes from its own chemistry, not from its datasheet. The rated
+  life only says where its series lives on average: on the datasheet endurance test
+  (rated temperature, rated voltage and rated ripple current) the median capacitor of the
+  median series reaches end of life at its rated life, and three physical sources of
+  variation move each capacitor's life from there (``SERIES_SPREAD``, ``FILL_SPREAD``,
+  ``SEAL_SPREAD``):
+  * the series: how fast its chemistry (electrolyte, oxide, seal design) ages compared
+    with what the maker rated it for, so a whole series can sit early or late;
+  * electrolyte dry-out, the main wear-out mechanism, takes the electrolyte the
+    capacitor was filled with over the rate its seal lets vapour escape, and both vary
+    from capacitor to capacitor;
+  * each capacitor's own drift traits (how fast capacitance, ESR and leakage move as it
+    dries out, how much gas it makes): it ends at whichever limit it reaches first.
+  So capacitors fail early or late around their rated life as these combine (for a
+  5,000 h part on the endurance test, 80% between about 3,200 and 7,500 h; about half
+  before 5,000 h), and the spread is equal by ratio, as the multiplying physics makes it.
 - Each capacitor has its own rated voltage, rated ripple current, operating
   frequency, ambient temperature, applied voltage and ripple current, and half
   of the capacitors move to new operating conditions part-way through life, at
@@ -45,6 +57,7 @@ a stiff-cased or gas-retaining capacitor can still vent first.
 """
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -92,7 +105,7 @@ def random_limits(rng: np.random.Generator) -> dict:
 ATMOSPHERE_KPA = 101.325
 FARADAY_ML_PER_AS = 0.116  # mL of H2 at 0 °C and 1 atm per ampere-second
 MEASUREMENT_TEMP_K = 298.15
-H2_EFFICIENCY = 0.004  # median fraction of leakage charge that generates H2 (about 1 in 7 capacitors end by gas)
+H2_EFFICIENCY = 0.004  # median fraction of leakage charge that generates H2 (about 1 in 9 capacitors end by gas)
 EXPANSION_NOISE_UM = 0.25  # standard deviation of a precise laser displacement measurement
 NOISE = {"Capacitance_uF": 0.003, "ESR_ohm": 0.015, "Leakage_uA": 0.03, "H2_Generated_mL_STP": 0.02}
 
@@ -101,11 +114,23 @@ CONDITION_COLUMNS = ("Ambient_C", "Core_C", "Voltage_V", "Rated_V", "Ripple_A", 
                      "Rated_Temp_C", "Rated_Life_h")
 # Datasheet rated lives of the simulated series (h at 105 °C, rated voltage and rated ripple current).
 RATED_LIVES_H = (1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 8000.0, 10000.0, 12000.0, 15000.0)
-# On the datasheet endurance test (its rated temperature in the air around it, rated voltage, rated ripple current at
-# 120 Hz) every capacitor reaches the first default limit between 1.0 and 1.15 times its rated life: the rated life
-# is the minimum the maker guarantees, and parts beat it by a modest margin. Each capacitor's aging speed is set to
-# give its margin (``anchor_tau_rated``), whichever parameter (or gas) ends its life.
-RATED_TEST_MARGIN = (1.0, 1.15)
+# Each capacitor's life comes from its chemistry (see the module notes). Log-space standard deviations of the three
+# physical sources of variation, each lognormal and centred on the rating, so a capacitor is as likely to fail early
+# as late by a given factor:
+# - a series' aging speed against what it was rated for (80% of series within 1.45x either way of their rating);
+SERIES_SPREAD = 0.29
+# - the electrolyte a capacitor is filled with (a few percent of filling tolerance);
+FILL_SPREAD = 0.03
+# - the rate its seal lets electrolyte vapour escape (rubber and crimp from capacitor to capacitor).
+SEAL_SPREAD = 0.08
+# The typical capacitor of a series: the median of each drift trait (``_traits``).
+NOMINAL_TRAITS = {"capacitance_uF": 1000.0, "esr_ohm": 0.08, "leakage_uA": 8.0, "c_shape": 1.125, "c_rate": 1.0,
+                  "esr_gain": float(np.exp(-0.3)), "leak_gain": 1.0, "h2_efficiency": H2_EFFICIENCY,
+                  "retained_fraction": 0.5, "headspace_mL": 2.25, "expansion_um_per_kPa": 0.35}
+# A capacitor ends at the first of its limits, so with the dry-out speed of the typical capacitor the median one
+# ends sooner than it does (about 0.9 times): dry-out runs this much slower so that the median capacitor of a
+# series reaches end of life at the series' life on the endurance test (measured over 20,000 capacitors).
+UNIT_MEDIAN_CENTRING = 1.114
 # Gas generation at a 105 °C core relative to the 25 °C leakage current (the leakage current's own temperature law).
 GAS_AT_105 = float(arrhenius.leakage_factor(arrhenius.WEAR_REFERENCE_C))
 RATED_VOLTAGES = (16.0, 25.0, 35.0, 50.0, 63.0, 100.0, 160.0, 250.0, 400.0, 450.0)
@@ -159,7 +184,10 @@ def _traits(rng: np.random.Generator) -> dict:
         "capacitance_uF": 1000 * rng.normal(1, 0.05),
         "esr_ohm": 0.08 * rng.normal(1, 0.08),
         "leakage_uA": 8 * rng.lognormal(0, 0.2),
-        "c_shape": rng.uniform(1.0, 1.5),
+        # Capacitance loss grows as (dry-out)^c_shape: below 1 it slows down over time, as diffusion-limited
+        # electrolyte loss does (about the square root of time in the NASA ES14 and PoFINN aging data); above 1 it
+        # speeds up (about 1.7 in NASA EOS-2). The shape moves the path, not when the 20% default limit is reached.
+        "c_shape": rng.uniform(0.45, 1.8),
         "c_rate": rng.lognormal(0, 0.25),
         "esr_gain": rng.lognormal(-0.3, 0.3),
         "leak_gain": rng.lognormal(0, 0.35),
@@ -176,7 +204,8 @@ def anchor_tau_rated(device: dict, rated_life_h: float, margin: float, rated_tem
     that make this capacitor (its ``_traits``, ``ea_wear_ev`` and ``rated_life_h``) reach the first default limit
     at exactly ``margin`` times its rated life on the datasheet endurance test: ``rated_temp_c`` ambient, rated
     voltage, rated ripple current at 120 Hz (core ``heating_k`` hotter). None when its gas generation alone would end
-    its life sooner, whatever its wear-out speed."""
+    its life sooner, whatever its wear-out speed. Used for the typical capacitor (``NOMINAL_TRAITS``) only: a
+    simulated capacitor's own life is not set, it follows from its chemistry (``_device``)."""
     target = margin * rated_life_h
     core = rated_temp_c + heating_k
     acceleration = float(arrhenius.wear_acceleration(core, device["ea_wear_ev"], rated_temp_c, rated_temp_c))
@@ -201,24 +230,51 @@ def anchor_tau_rated(device: dict, rated_life_h: float, margin: float, rated_tem
     return float(np.exp(high))
 
 
+@functools.lru_cache(maxsize=None)
+def _nominal_dry_out() -> float:
+    """``tau_rated`` per hour of endurance-test life of the typical capacitor (``NOMINAL_TRAITS``), before the
+    Arrhenius factor of the test: the typical capacitor at Ea 0.72 eV anchored on a 4,000 h life. Wear-out scales
+    exactly with the life and with the test's Arrhenius factor, so one anchor serves every series and activation
+    energy; gas generation scales with the life too, but its rate is stated at a 105 °C core, so a gas-limited
+    capacitor's life moves by about 3% either way across the activation energies."""
+    ea = arrhenius.DEFAULT_EA_WEAR_EV
+    core = RATED_TEMP_C + SIMULATED_RIPPLE_HEATING_K
+    acceleration = float(arrhenius.wear_acceleration(core, ea, RATED_TEMP_C, RATED_TEMP_C))
+    tau = anchor_tau_rated({**NOMINAL_TRAITS, "ea_wear_ev": ea}, arrhenius.REFERENCE_LIFE_H, 1.0,
+                           heating_k=SIMULATED_RIPPLE_HEATING_K)
+    return tau / arrhenius.REFERENCE_LIFE_H / acceleration
+
+
+def dry_out_tau(series_life_h: float, ea_wear_ev: float, fill: float = 1.0, seal_leak: float = 1.0,
+                rated_temp_c: float = RATED_TEMP_C) -> float:
+    """``tau_rated`` of a capacitor from its chemistry: a series whose median capacitor lasts ``series_life_h`` on
+    the endurance test at ``rated_temp_c`` (``UNIT_MEDIAN_CENTRING``), the capacitor's electrolyte ``fill`` and
+    ``seal_leak`` rate (each relative to the typical capacitor's): dry-out takes the electrolyte over the rate it
+    escapes."""
+    core = rated_temp_c + SIMULATED_RIPPLE_HEATING_K
+    acceleration = float(arrhenius.wear_acceleration(core, ea_wear_ev, rated_temp_c, rated_temp_c))
+    return _nominal_dry_out() * UNIT_MEDIAN_CENTRING * series_life_h * acceleration * fill / seal_leak
+
+
 def _device(rng: np.random.Generator) -> dict:
     ambient, voltage, ripple = _operating(rng)
     hz = 120.0 if rng.random() < 0.45 else float(np.exp(rng.uniform(np.log(1e3), np.log(1e5))))
     ea_wear = rng.uniform(*arrhenius.EA_WEAR_RANGE_EV)
     core, acceleration = (float(v) for v in operating_stress(ambient, voltage, ripple, hz, ea_wear))
     rated_life = float(rng.choice(RATED_LIVES_H))
-    # Its aging speed from the datasheet: 1.0-1.15 times its rated life on the endurance test.
-    while True:
-        traits = _traits(rng)
-        tau_rated = anchor_tau_rated({**traits, "ea_wear_ev": ea_wear}, rated_life, rng.uniform(*RATED_TEST_MARGIN),
-                                     heating_k=SIMULATED_RIPPLE_HEATING_K)
-        if tau_rated is not None:
-            break
+    # Its life from its chemistry: its series' aging speed, its electrolyte fill and seal, and its drift traits.
+    series = float(np.exp(rng.normal(0.0, SERIES_SPREAD)))
+    fill = float(np.exp(rng.normal(0.0, FILL_SPREAD)))
+    seal_leak = float(np.exp(rng.normal(0.0, SEAL_SPREAD)))
+    series_life = rated_life * series
+    tau_rated = dry_out_tau(series_life, ea_wear, fill, seal_leak)
+    traits = _traits(rng)
     device = {
         "ambient_C": ambient, "ripple_ratio": ripple, "voltage_ratio": voltage, "core_C": core,
         "ripple_Hz": hz, "rated_V": float(rng.choice(RATED_VOLTAGES)),
         "rated_ripple_A": float(rng.lognormal(np.log(1.5), 0.5)),
         "tau_h": _tau(acceleration, tau_rated), "change_h": np.inf, "rated_life_h": rated_life,
+        "series_factor": series, "series_life_h": series_life, "electrolyte_fill": fill, "seal_leak": seal_leak,
         "tau_rated_h": tau_rated,
         "ea_wear_ev": ea_wear,
     }
@@ -264,7 +320,7 @@ def _state(device: dict, hours: np.ndarray) -> dict[str, np.ndarray]:
     operating_leakage_a = (leakage * 1e-6 * GAS_AT_105
                            * arrhenius.gas_rate(conditions["Core_C"], conditions["voltage_ratio"], device["ea_wear_ev"],
                                                 conditions["Ambient_C"], conditions["Rated_Temp_C"],
-                                                device["rated_life_h"]))
+                                                device.get("series_life_h", device["rated_life_h"])))
     rate_ml_per_h = FARADAY_ML_PER_AS * operating_leakage_a * 3600 * device["h2_efficiency"]
     h2 = np.concatenate([[0.0], np.cumsum(np.diff(hours) * (rate_ml_per_h[1:] + rate_ml_per_h[:-1]) / 2)])
     retained = h2 * device["retained_fraction"]
