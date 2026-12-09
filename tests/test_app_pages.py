@@ -264,7 +264,7 @@ def test_monitor_what_if_past_end_of_life_shows_when_it_would_have_ended():
     assert f"{end:,.0f} h" in warning and f"{age:,.0f} h" in warning
     fleet = app.dataframe[0].value
     row = fleet.loc[fleet["Capacitor"].astype(str) == str(device)].iloc[0]
-    assert row["Status"] == "End of life" and row["Predicted EOL Age (h)"] == end
+    assert row["Status"] == "End of life"
     assert not any("Predicted parameter trends" in m.value for m in app.markdown)  # nothing left to forecast
     # Its gold points say so in their pop-ups: "Already failed" and 0, not "8,760 – 8,760" and "0 – 0".
     from caplife import six_rul_page as page
@@ -596,9 +596,10 @@ def test_actual_failure_ages_show_on_the_fleet_and_the_remaining_life_chart():
     fleet = app.dataframe[0].value
     assert {"Actual Failure Age (h)", "Actual Failure vs 80% Range"} <= set(fleet.columns)
     order = list(fleet.columns)
-    assert order.index("Predicted EOL Age (h)") + 1 == order.index("Predicted EOL, 80% Range") \
-        == order.index("Actual Failure Age (h)") - 1
-    assert "Probable Remaining Life (h)" in order and "Remaining life, median (h)" not in order
+    assert order.index("Status") + 1 == order.index("Actual Failure Age (h)")
+    # No predicted remaining life or end-of-life age in the fleet table: it would give the answers away.
+    assert not {"Probable Remaining Life (h)", "Remaining Life, 80% Range (h)", "Predicted EOL Age (h)",
+                "Predicted EOL, 80% Range"} & set(order)
     assert set(fleet["Status"]) == {"Failed"}  # every capacitor has an actual failure age: all out of service
     assert metric(app, "Still Running") == "0" and metric(app, "Failed") == "12"
     assert metric(app, "Shortest Life Left") == "—"
@@ -640,8 +641,8 @@ def test_a_capacitor_past_its_limit_counts_as_failed_not_running():
     fleet = app.dataframe[0].value.set_index("Capacitor")
     assert fleet.loc["DEMO_01", "Status"] == "End of life"
     assert metric(app, "Failed") == "1" and metric(app, "Still Running") == str(len(fleet) - 1)
-    running = fleet.drop("DEMO_01")["Probable Remaining Life (h)"].min()
-    assert metric(app, "Shortest Life Left") != "0 h" and running > 0
+    shortest = float(metric(app, "Shortest Life Left").split()[0].replace(",", ""))
+    assert shortest > 0
 
 
 def test_the_page_is_kept_in_the_web_address():
