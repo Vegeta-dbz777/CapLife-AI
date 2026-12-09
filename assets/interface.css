@@ -986,3 +986,25 @@
 
 /* Chart pop-ups: show each label in full ("EOL for Recorded Condition (h)") rather than cutting it short. */
 #vg-tooltip-element td.key { max-width: none !important; white-space: nowrap; }
+
+/* Monitor and Predict: the five remaining-life cards share one row, so their figures are a little smaller and
+   their labels wrap instead of being cut short. */
+.st-key-caplife_six_life_cards [data-testid="stMetricValue"],
+.st-key-caplife_six_life_cards [data-testid="stMetricValue"] p {
+  font-size: 1.6rem;
+}
+.st-key-caplife_six_life_cards [data-testid="stMetricLabel"],
+.st-key-caplife_six_life_cards [data-testid="stMetricLabel"] * {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+}
+/* ...and share a height when a label wraps: each layer from the column down to the card stretches. */
+.st-key-caplife_six_life_cards [data-testid="stColumn"] > [data-testid="stVerticalBlock"],
+.st-key-caplife_six_life_cards [data-testid="stColumn"] [data-testid="stElementContainer"],
+.st-key-caplife_six_life_cards [data-testid="stMetric"] {
+  height: 100%;
+}
+.st-key-caplife_six_life_cards [data-testid="stColumn"] [data-testid="stElementContainer"] {
+  flex: 1 1 auto;
+}

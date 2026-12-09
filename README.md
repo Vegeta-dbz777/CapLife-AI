@@ -195,11 +195,13 @@ first reading: measured readings, then the forecast.
 Aging damage is treated as lasting: health and end of life use the worst level a
 parameter has held (three consecutive readings), and the network sees earlier
 readings cleaned with their neighbours, so one faulty reading affects only its own
-prediction. **Overall health** is the share of the capacitor's whole life still
-ahead: remaining useful life ÷ (age + remaining useful life), 0% at end of life. It
+prediction. **Overall Remaining Health** is the share of the capacitor's whole life
+still ahead: remaining useful life ÷ (age + remaining useful life), 0% at end of life. It
 therefore changes with the operating conditions, like remaining life and end of
 life; before a remaining life can be predicted it is the lowest parameter health.
 Status: Good above 70% health, Watch from 40%, Critical below.
+Below the remaining-life chart, five cards sum it up: Probable RUL, 80% Range Of RUL,
+Probable Failure Age (age + RUL), 80% Range of Failure Age and Overall Remaining Health.
 These figures hold for the simulator only: the coefficients are illustrative.
 On real capacitors from three public aging studies the built-in model was not
 reliable. It reads the pace of aging from the drift itself (during training, half
