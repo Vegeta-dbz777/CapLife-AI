@@ -5,3 +5,5 @@ __pycache__/
 reproduced/
 .streamlit/secrets.toml
 *.db
+
+.claude/handoff/
