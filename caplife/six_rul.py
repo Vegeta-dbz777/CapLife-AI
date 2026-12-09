@@ -600,10 +600,11 @@ def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_shar
     log(remaining clock time + offset) to the wear-out limits on the aging clock and to the gas limits on the
     gas clock, for each variant; ``reached`` (examples, 2) says whether each was reached in the simulated span
     (else the target is a lower bound); ``rate`` and ``gas_rate`` (examples, VARIANTS) are the clocks' rates
-    at the reading, and ``path`` the future fractions of each limit.
+    at the reading, ``path`` the future fractions of each limit, and ``steady`` whether the recorded conditions
+    hold until end of life (no change of operating conditions still ahead).
     """
     parts = {"x": [], "varying": [], "y": [], "y_wear": [], "y_gas": [], "reached": [], "rate": [], "gas_rate": [],
-             "path": [], "devices": []}
+             "path": [], "steady": [], "devices": []}
 
     def collect(frame, meta, hours, truth):
         limits = capacitor_limits(meta)
@@ -624,6 +625,9 @@ def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_shar
         parts["gas_rate"].append(gas_rates[MIN_READINGS - 1:])
         when = ages[:, None] + remaining[:, None] * HORIZON_FRACTIONS[None, :]
         parts["path"].append(_future_fractions(frame, when, hours, truth, limits))
+        # Whether the conditions recorded at the reading hold until end of life: no change still ahead of it (a
+        # change is recorded at the inspection where it happens, so from that reading on it is no longer ahead).
+        parts["steady"].append(~((meta["change_h"] > ages) & (meta["change_h"] < meta["eol_h"])))
         parts["devices"] += [meta["Cap_ID"]] * len(ages)
 
     measurements, meta = simulate_fleet(n, seed, prefix=prefix, vary_limits=vary_limits, on_truth=collect,
@@ -632,7 +636,7 @@ def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_shar
     # every window) never exist in more than two copies.
     out = {"measurements": measurements, "meta": meta, "devices": np.asarray(parts.pop("devices"))}
     floats = ("x", "y", "y_wear", "y_gas", "path")
-    for key in ("varying", "x", "y", "y_wear", "y_gas", "reached", "rate", "gas_rate", "path"):
+    for key in ("varying", "x", "y", "y_wear", "y_gas", "reached", "rate", "gas_rate", "path", "steady"):
         pieces = parts.pop(key)
         out[key] = np.concatenate([piece.astype(np.float32, copy=False) for piece in pieces]
                                   if key in floats else pieces)
@@ -962,6 +966,11 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
     # the nearest parameter is to its limit (below 80%, 80-95%, within 5%), over every calibration reading with
     # each capacitor counting equally (see _conformal_by_capacitor).
     cal = data["calibration"]
+    # A prediction is the remaining life if the recorded conditions hold, so the ranges are calibrated and scored on
+    # readings whose conditions do hold until end of life. A change nobody planned cannot be foreseen: with the
+    # readings that have one still ahead in the mix, the range held a steady capacitor's life about 91% of the time
+    # instead of 80% (and an unforeseen change's about 30%); how often it holds then is reported separately.
+    steady_cal = cal["steady"]
     # Each capacitor is scored with all operating conditions recorded, with temperature and voltage but no rated
     # life, and with none, and each case has its own calibration (Mondrian by conditions): with a recorded
     # temperature, time runs in equivalent aging hours and the errors differ from those in real hours.
@@ -985,7 +994,8 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
             scores = np.maximum(q_cal[:, 0] - y_cal, y_cal - q_cal[:, 2])
             nearest = x_cal[:, -1, USED].max(axis=1)
             near, mid = nearest >= NEAR_LIMIT, (nearest >= MID_LIMIT) & (nearest < NEAR_LIMIT)
-            far = ~near & ~mid
+            far = ~near & ~mid & steady_cal
+            near, mid = near & steady_cal, mid & steady_cal
             devices = cal["devices"]
             adjustment = _conformal_by_capacitor(scores[far], devices[far])
             mid_adjustment = _conformal_by_capacitor(scores[mid], devices[mid]) if mid.sum() >= 30 else adjustment
@@ -1001,7 +1011,12 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
             conditions = {"all": None, "none": no_conditions(n_test), "no_life": without_life(n_test)}[case]
             x_test, q = _real_quantiles(net, test, np.tile(_subset_mask(subset), (n_test, 1)), conditions)
             pad = _stage_pad(x_test, *stages[case])
-            store[key] = _metrics(np.exp(test["y"]) - RUL_OFFSET_H, *padded_hours(q, pad))
+            steady = test["steady"]
+            store[key] = _metrics(np.exp(test["y"][steady]) - RUL_OFFSET_H,
+                                  *(hours[steady] for hours in padded_hours(q, pad)))
+            if name == "test" and case == "all" and key == subset_key(SIGNALS):
+                unplanned = _metrics(np.exp(test["y"][~steady]) - RUL_OFFSET_H,
+                                     *(hours[~steady] for hours in padded_hours(q, pad)))
 
     path_adjust = path_adjustment(path_net, cal, rng)
     path_metrics = trajectory_metrics(path_net, data, path_adjust)
@@ -1014,7 +1029,7 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
     adjustment = _stage_pad(custom["x"], adjustments[full], mid_adjustments[full], near_adjustments[full])
     by_closeness = {}
     for low_edge, high_edge in ((0.0, MID_LIMIT), (MID_LIMIT, NEAR_LIMIT), (NEAR_LIMIT, 1.0)):
-        rows = (nearest >= low_edge) & (nearest < high_edge)
+        rows = (nearest >= low_edge) & (nearest < high_edge) & custom["steady"]
         by_closeness[f"{low_edge:.2f}-{high_edge:.2f}"] = _metrics(
             np.exp(custom["y"][rows]) - RUL_OFFSET_H, *padded_hours(q[rows], adjustment[rows]))
 
@@ -1023,7 +1038,7 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
     rul = np.exp(test["y"]) - RUL_OFFSET_H
     for subset in BASELINE_SUBSETS:
         trend = _trend_baseline(test["measurements"], test["meta"], subset)
-        available = np.isfinite(trend)
+        available = np.isfinite(trend) & test["steady"]  # the same readings the network is scored on
         baselines[subset_key(subset)] = {
             "predictions_with_estimate": int(available.sum()),
             "median_absolute_error_h": round(float(np.median(np.abs(trend[available] - rul[available]))), 1),
@@ -1072,7 +1087,10 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
         "test_metrics": {"neural_calibrated": by_subset[full], "trend_baseline": baselines[full],
                          "neural_calibrated_custom_limits": custom_by_subset[full],
                          "neural_calibrated_without_conditions": bare_by_subset[full],
-                         "neural_calibrated_without_rated_life": lifeless_by_subset[full]},
+                         "neural_calibrated_without_rated_life": lifeless_by_subset[full],
+                         "neural_calibrated_unplanned_change_ahead": unplanned},
+        "test_scope": "readings whose recorded operating conditions hold until end of life; "
+                      "neural_calibrated_unplanned_change_ahead: the others (a change nobody planned)",
         "test_metrics_by_subset": by_subset,
         "test_metrics_by_subset_without_conditions": bare_by_subset,
         "test_metrics_by_subset_without_rated_life": lifeless_by_subset,
