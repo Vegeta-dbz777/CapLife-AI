@@ -1,0 +1,11 @@
+Cap_ID,Where,Rated,Series_factor,Ambient_C,Measured,Readings,Last_reading_h,Status,True_end_h,True_end_years,Cause,True_remaining_h
+CAP-01,Industrial PSU bulk capacitor,"105 °C / 5,000 h",0.97,70,6,12,24090,running,76936,8.8,ESR,52846
+CAP-02,"Motor drive DC link, hot enclosure","105 °C / 5,000 h",0.97,82,6,24,16790,running,21648,2.5,leakage,4858
+CAP-03,48 V telecom rectifier output,"105 °C / 10,000 h",0.78,60,6,16,32850,running,145319,16.6,age limit,112469
+CAP-04,LED driver output,"105 °C / 2,000 h",0.64,78,6,18,12410,failed,12064,1.4,H2,0
+CAP-05,"Solar inverter DC link, fan failed after 2 years","105 °C / 5,000 h",0.97,55,6,36,25550,running,75542,8.6,leakage,49992
+CAP-06,"125 °C part, engine-bay inverter","125 °C / 3,000 h",1.25,100,6,18,8500,running,28198,3.2,ESR,19698
+CAP-07,"PLC supply, cabinet fan failed after 18 months","105 °C / 8,000 h",0.93,45,6,12,24090,running,76037,8.7,capacitance,51947
+CAP-08,"Cheap 2,000 h part near rated voltage","105 °C / 2,000 h",0.64,85,6,8,5110,failed,5061,0.6,capacitance,0
+CAP-09,Reliability lab endurance test at rated conditions,"105 °C / 8,000 h",0.93,105,6,35,8500,failed,8496,1.0,ESR,0
+CAP-10,Air-conditioned control cabinet,"105 °C / 5,000 h",0.97,35,6,16,32850,running,128312,14.6,age limit,95462
