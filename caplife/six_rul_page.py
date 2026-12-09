@@ -1092,11 +1092,17 @@ def _countdown(now: pd.Series) -> pd.DataFrame:
 
 def _with_range(frame: pd.DataFrame, low: str = "RUL_low_h", high: str = "RUL_high_h") -> pd.DataFrame:
     """Adds readable ranges for tooltips: "failure" (the 80% range of the age at failure: age plus the remaining
-    life's range) and "range" (the remaining life's 80% range, never below zero), e.g. "4,640 – 5,497"."""
+    life's range) and "range" (the remaining life's 80% range, never below zero), e.g. "4,640 – 5,497". Where no
+    remaining life is left even at the top of its range (with changed conditions it would already have failed), they
+    say so: "Already failed" and 0, not "8,760 – 8,760" and "0 – 0"."""
     ages = frame["Hours"].astype(float)
     return frame.assign(
-        failure=[f"{age + a:,.0f} – {age + b:,.0f}" for age, a, b in zip(ages, frame[low], frame[high])],
-        range=[f"{max(a, 0):,.0f} – {max(b, 0):,.0f}" for a, b in zip(frame[low], frame[high])])
+        failure=[ALREADY_FAILED if b <= 0 else f"{age + a:,.0f} – {age + b:,.0f}"
+                 for age, a, b in zip(ages, frame[low], frame[high])],
+        range=["0" if b <= 0 else f"{max(a, 0):,.0f} – {max(b, 0):,.0f}" for a, b in zip(frame[low], frame[high])])
+
+
+ALREADY_FAILED = "Already failed"
 
 
 # Every point on the remaining-life chart shows the same four lines.
