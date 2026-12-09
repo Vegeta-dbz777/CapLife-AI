@@ -291,14 +291,6 @@ def _as_if_always(model, readings: pd.DataFrame, changed: pd.DataFrame, planned:
     equivalent = conditions.equivalent_ages(readings, planned, limits)
     if equivalent is not None:
         ages[-1] = equivalent[-1]
-        last = table.index[-1]
-        if model.datasheet_prior and pd.notna(table.loc[last].get("RUL_median_h")) \
-                and not table.loc[last, "End_of_life_reached"]:
-            columns = ["RUL_low_h", "RUL_median_h", "RUL_high_h"]
-            weighed = conditions.datasheet_anchor(readings, tuple(float(table.loc[last, column]) for column in columns),
-                                                  ages[-1], planned, limits)
-            for column, value in zip(columns, weighed):
-                table.loc[last, column] = value
     return conditions.as_if_always(table, ages)
 
 
@@ -345,8 +337,9 @@ AMBIENT_FROM_CORE = ("Not recorded in the data, but the core temperature is. The
 RATINGS_HELP = ("The capacitor's datasheet ratings, read from the file (Rated_Temp_C, Rated_V, Rated_Ripple_A, "
                 "Rated_Life_h). They are set by the manufacturer, so they cannot be changed here. Below the rated "
                 "temperature aging follows the Arrhenius law; with the ambient above it, the capacitor is outside its "
-                "specification and ages a further 2× faster for every 3 °C over. The rated life anchors how fast the "
-                "capacitor should age before its own drift shows it. 105 °C is used when no rated temperature is given.")
+                "specification and ages a further 2× faster for every 3 °C over. The rated life is only the starting "
+                "estimate of how fast the capacitor ages: its own drift then shows whether it ages faster or slower. "
+                "105 °C is used when no rated temperature is given.")
 
 
 def _user_limits(limits: dict | None) -> dict:
@@ -1326,19 +1319,20 @@ def _model_card(measured: tuple[str, ...]) -> None:
         "the Arrhenius factor, whichever way the life ends. On top, total life is capped at an age limit of about "
         "15 years (80% range 14–16 years), as manufacturers cap their life formulas: however cool and lightly "
         "loaded, the seal and electrolyte do not last for ever. Without a recorded temperature, both clocks are "
-        "real hours. With planned conditions and a rated life in the file, the end-of-life age is also weighed "
-        "with the datasheet's own figure (1.0–1.15× the rated life on its endurance test, carried to the planned "
-        "conditions by the same law), by how far the temperature moves from the recorded conditions and from the "
-        "datasheet test: a capacitor's own activation energy differs from the law's, so the readings count for "
-        "more near the recorded conditions and the datasheet near its test. During training, indicators and conditions were hidden at "
-        "random, so the same network predicts from any combination of them.\n"
+        "real hours. The rated life only sets where the network starts: a capacitor's own drift then shows whether "
+        "it ages faster or slower than its rating, so with few readings the 80% range is wide and it narrows as "
+        "readings come in. During training, indicators and conditions were hidden at random, so the same network "
+        "predicts from any combination of them.\n"
         f"- **Training data:** {fleets['train']['capacitors']:,} simulated capacitors "
         f"({fleets['train']['predictions']:,} prediction points) from a physics-inspired simulator: "
         "wear-out (electrolyte loss), whose rate follows the Arrhenius equation in kelvin relative to a 105 °C "
         "core (activation energy drawn per capacitor, 0.6–0.85 eV) and the square of applied over rated voltage, "
-        "anchored on each capacitor's datasheet rated life (1,000–15,000 h series; on the datasheet endurance "
-        "test, at the rated temperature, voltage and ripple current, each lasts 1.0–1.15 times its rated life), "
-        "lowers capacitance and raises ESR and leakage; ripple current heats the core (less at higher operating "
+        "lowers capacitance and raises ESR and leakage. Each capacitor's life comes from its chemistry, not its "
+        "datasheet: its series ages faster or slower than its rating (1,000–15,000 h series), its electrolyte fill "
+        "and seal leak vary from capacitor to capacitor, and it ends at whichever limit its own drift reaches "
+        "first. On the datasheet endurance test (rated temperature, voltage and ripple current) half of them end "
+        "before their rated life and half after, 80% between about 0.64 and 1.5 times it. Ripple current heats the "
+        "core (less at higher operating "
         "frequencies, where ESR is lower), and half of the capacitors change operating conditions part-way "
         "through life; the leakage current generates hydrogen by Faraday's law, at a rate that follows the same "
         "Arrhenius factor; retained hydrogen raises internal pressure and bulges the case. "
@@ -1424,10 +1418,11 @@ def _real_capacitor_section() -> None:
         "True RUL inside 80% range": st.column_config.NumberColumn(format="percent"),
     })
     st.markdown(
-        "**The built-in model is not reliable on these real capacitors.** In the two fast overstress tests "
-        "(NASA EOS-2 and PoFINN), real capacitors lost capacitance within tens to a few hundred hours, faster "
-        "than any simulated capacitor, whose lives are tied to datasheets of 1,000 h and more, and the model "
-        "predicted several times too long. In the slow NASA ES14 test, it predicted too short. The true remaining "
+        "**The built-in model is not reliable on these real capacitors.** It reads the pace of aging from the "
+        "drift itself, so on the PoFINN overstress test it did better than the trend line and the true remaining "
+        "life was inside the 80% range for about two thirds of the readings. In the faster NASA EOS-2 test, real "
+        "capacitors lost capacitance within tens of hours, faster than any simulated one, and the model predicted "
+        "several times too long. In the slow NASA ES14 test it predicted too short. In both the true remaining "
         "life was rarely inside the 80% range. To get reliable forecasts for your "
         "capacitors, train the model on Train The AI with readings and failures from the same capacitor type and "
         "conditions. Its test then shows how well it does on them.")
@@ -1773,13 +1768,6 @@ def render() -> None:
                               f" (its {last['Hours']:,.0f} h at the recorded conditions, which varied, count as "
                               f"{equivalent[-1]:,.0f} h at yours)")
                            + ", unless the 15-year age limit caps it.")
-                rated = conditions.datasheet_life(original, planned[str(device)], limits)
-                if rated is not None and abs(_eol(last) - changed_end) > 1:
-                    life = conditions.latest(original).get("Rated_Life_h")
-                    detail += (f" The datasheet gives {rated[0]:,.0f} – {rated[1]:,.0f} h at your conditions (1.0–1.15× "
-                               f"its {life:,.0f} h rated life on its endurance test, moved by the same law). Weighed "
-                               "with it, which counts for more the closer your conditions are to that test, the "
-                               f"predicted end-of-life age is {_hours(_eol(last))}.")
                 detail += f" Remaining life is that age less its {last['Hours']:,.0f} h."
         metrics = [("Remaining useful life", _hours(last["RUL_median_h"]), delta),
                    ("80% range", "0 h" if last["RUL_high_h"] <= 0 else
@@ -1796,8 +1784,8 @@ def render() -> None:
         if pd.notna(last.get("Sudden_failure_chance", np.nan)):
             detail += (f" Chance its life ends in a sudden failure (open circuit, short, vent) rather than at a limit: "
                        f"{last['Sudden_failure_chance']:.0%}.")
-        coverage = ("about 80% of the time on simulated test capacitors, but rarely on real ones from public aging "
-                    "studies (see About the model)" if not trained else
+        coverage = ("about 80% of the time on simulated test capacitors, but less often on real ones from public "
+                    "aging studies (see About the model)" if not trained else
                     f"for {trained['scores']['trained']['inside']:.0%} of the failures on the test capacitors of "
                     f"“{trained['name']}”")
         helps = [detail, f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f} h. The true remaining life fell "

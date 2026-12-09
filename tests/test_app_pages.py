@@ -196,8 +196,8 @@ def test_monitor_warns_when_the_ambient_runs_above_the_rating():
 
 def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():
     """+10 °C ambient below the rating: by the aging law the predicted end-of-life age moves by the Arrhenius factor (as
-    if the capacitor had always run there), weighed with the datasheet's own figure where it is given; remaining life
-    is that age less its age, and health follows from them."""
+    if the capacitor had always run there), by the law alone; remaining life is that age less its age, and health
+    follows from them."""
     from caplife import arrhenius
     app = open_workspace("Monitor and Predict")
     upload_example(app)
@@ -222,13 +222,8 @@ def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():
     # The example's core temperature varied a little between readings, so its past hours convert at slightly
     # different rates than the latest conditions: close to, not exactly, the factor times the recorded age.
     assert abs(by_law - end_before * factor) <= 0.02 * end_before
-    if "Weighed with it" in detail:
-        # The datasheet's own figure, carried to these conditions, pulls the end-of-life age toward it.
-        low, high = (number(part) for part in detail.split("The datasheet gives ")[1].split(" at your")[0].split(" – "))
-        assert abs(end_after - number(detail.split("the predicted end-of-life age is ")[1])) <= 1
-        assert min(by_law, low) - 1 <= end_after <= max(by_law, high) + 1
-    else:
-        assert abs(end_after - by_law) <= 1  # the explanation gives the card's own number
+    assert abs(end_after - by_law) <= 1  # the explanation gives the card's own number, by the law alone
+    assert "datasheet gives" not in detail  # nothing pulls it toward the rated life
     assert abs(life_after - (end_after - age)) <= 1
     health = float(metric(app, "Overall health").rstrip("%"))
     assert abs(health - 100 * life_after / end_after) <= 0.5 + 1e-9
@@ -236,7 +231,7 @@ def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():
 
 
 def test_monitor_what_if_past_end_of_life_shows_when_it_would_have_ended():
-    """Rated conditions throughout: life near the datasheet's rated hours, long before the capacitor's present age.
+    """Far above the rating throughout: a short life, long before the capacitor's present age.
     The end-of-life age is that earlier age, not its present one, and the fleet counts it as at end of life."""
     app = open_workspace("Monitor and Predict")
     upload_example(app)

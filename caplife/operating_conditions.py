@@ -11,7 +11,7 @@ import pandas as pd
 
 from caplife import arrhenius
 from caplife.six_rul import CONDITION_LABELS, condition_values, conditions_outside_training, full_limits
-from caplife.six_sim import (CONDITION_COLUMNS, EOL_LIMITS, HEATING_KEY, RATED_TEMP_C, RATED_TEST_MARGIN,
+from caplife.six_sim import (CONDITION_COLUMNS, HEATING_KEY, RATED_TEMP_C,
                              frequency_multiplier, ripple_heating)
 
 # Inputs for planned conditions: column, label, unit, step. Only what the capacitor runs at can be changed.
@@ -251,110 +251,6 @@ def equivalent_ages(readings: pd.DataFrame, planned: dict, limits: dict | None =
     always run at the planned conditions (``alternative_history``); None when that needs a missing temperature."""
     alternative = alternative_history(readings, planned, limits)
     return None if alternative is None else alternative["Hours"].to_numpy(dtype=float)
-
-
-# The datasheet. On its endurance test (the rated temperature in the air around the capacitor, rated voltage, rated
-# ripple current at 120 Hz) a capacitor lasts 1.0-1.15 times its rated life, as every capacitor the built-in model
-# learned from does (``six_sim.RATED_TEST_MARGIN``). That is the best knowledge of its life at the rated conditions,
-# as the readings are at the conditions they were taken under. Carrying either to other conditions with the aging law
-# is uncertain in temperature, because a capacitor's own activation energy differs from the law's 0.72 eV (0.60-0.85 eV
-# in the simulated capacitors: about 10% either way), and more so the further the temperature moves; the voltage
-# part of the law is exact.
-DATASHEET_EA_SPREAD = 0.1
-_Z80 = 1.2816  # standard normal quantile at 90%: an 80% range spans +-1.2816 standard deviations
-
-
-def rated_test(values: pd.Series | dict) -> dict:
-    """The conditions of the datasheet endurance test, as planned conditions (``None`` for a rating not given)."""
-    rating = lambda column: (float(values[column]) if column in values and np.isfinite(values[column])
-                             and values[column] > 0 else None)
-    return {"Ambient_C": rated_temperature(values), "Voltage_V": rating("Rated_V"),
-            "Ripple_A": rating("Rated_Ripple_A"), "Ripple_Hz": 120.0}
-
-
-def _datasheet(readings: pd.DataFrame, planned: dict, limits: dict | None):
-    """The recorded conditions, rated life, and wear-out speeds (with and without voltage) on the datasheet test,
-    at the planned conditions and at the newest recorded ones; None without a rated life or a temperature."""
-    recorded = _recorded(readings)
-    if recorded is None:
-        return None
-    latest_values = recorded.iloc[-1]
-    life = _rated_life(latest_values)
-    rows = {"test": _planned_row(latest_values, rated_test(latest_values), limits),
-            "planned": _planned_row(latest_values, planned, limits), "recorded": recorded.iloc[-1:]}
-    use_voltage = _use_voltage(recorded, rows["test"], rows["planned"])
-    speed = {name: float(_rates(row, use_voltage, limits)[0][0]) for name, row in rows.items()}
-    thermal = {name: float(_rates(row, False, limits)[0][0]) for name, row in rows.items()}
-    values = [*speed.values(), *thermal.values()]
-    if not (np.isfinite(life) and np.isfinite(values).all() and min(values) > 0):
-        return None
-    return recorded, life, speed, thermal
-
-
-def datasheet_life(readings: pd.DataFrame, planned: dict, limits: dict | None = None) -> tuple[float, float] | None:
-    """The datasheet's end-of-life age had the capacitor always run at the planned conditions: 1.0-1.15 times its
-    rated life on the endurance test, moved to the planned conditions by the aging law. None without a rated life or
-    a temperature."""
-    found = _datasheet(readings, planned, limits)
-    if found is None:
-        return None
-    _, life, speed, _ = found
-    return tuple(float(margin * life * speed["test"] / speed["planned"]) for margin in RATED_TEST_MARGIN)
-
-
-def datasheet_anchor(readings: pd.DataFrame, remaining: tuple, age: float, planned: dict,
-                     limits: dict | None = None) -> tuple:
-    """Remaining life (low, median, high) had the capacitor always run at the planned conditions, weighed with its
-    datasheet.
-
-    ``remaining`` is the model's, from ``age``: the capacitor's equivalent age at the planned conditions
-    (``equivalent_ages``). The datasheet gives a second end-of-life age: the rated-life hours still ahead on its
-    endurance test (1.0-1.15 times the rated life, less the test hours the capacitor has used, as far as it has
-    already outlived the lower end) at the planned conditions' speed. The two end-of-life ages are combined in log
-    space, each weighted by the inverse of its uncertainty: the datasheet margin, and the aging law's temperature
-    uncertainty over the distance it carries each one (the readings from the newest recorded conditions, the
-    datasheet from its test conditions). At the recorded conditions the result is the model's alone, so it matches
-    the prediction without planned conditions; at the datasheet test conditions it is the datasheet's.
-
-    Where by the aging law the capacitor has already outlived 1.15 times its rated life, the law overstates the
-    hours it has used, and the datasheet's whole life at the planned conditions is used instead; the result can then
-    lie before the equivalent age (remaining life below 0). Unchanged without a rated life or a temperature, or with
-    end-of-life limits other than the defaults (the datasheet life is for those).
-    """
-    full = full_limits(limits)
-    found = _datasheet(readings, planned, limits)
-    used = equivalent_ages(readings, rated_test(_recorded(readings).iloc[-1]), limits) if found else None
-    if (found is None or used is None or any(full.get(key) != value for key, value in EOL_LIMITS.items())
-            or not np.isfinite(age)):
-        return remaining
-    _, life, speed, thermal = found
-    used = float(used[-1])
-    low_margin, high_margin = RATED_TEST_MARGIN
-    from_test = abs(np.log(thermal["test"] / thermal["planned"]))
-    from_readings = abs(np.log(thermal["planned"] / thermal["recorded"]))
-    model = [max(age + value, 1e-6) for value in remaining]
-    speed_up = speed["test"] / speed["planned"]
-    if used / life < high_margin:
-        # The rated-life hours still ahead, given that it has lasted this long.
-        floor = max(low_margin, used / life)
-        datasheet = [age + (life * (floor + (high_margin - floor) * share) - used) * speed_up
-                     * np.exp(z * DATASHEET_EA_SPREAD * from_test)
-                     for share, z in ((0.1, -_Z80), (0.5, 0.0), (0.9, _Z80))]
-    else:
-        # By the aging law it has already outlived its datasheet, so the law overstates the hours it has used (its
-        # own activation energy differs): the datasheet's whole life at these conditions instead.
-        datasheet = [life * (low_margin + (high_margin - low_margin) * share) * speed_up
-                     * np.exp(z * DATASHEET_EA_SPREAD * from_test)
-                     for share, z in ((0.1, -_Z80), (0.5, 0.0), (0.9, _Z80))]
-    datasheet = [max(value, 1e-6) for value in datasheet]
-    model_var = (DATASHEET_EA_SPREAD * from_readings) ** 2
-    datasheet_var = (np.log(datasheet[2] / datasheet[0]) / (2 * _Z80)) ** 2
-    weight = datasheet_var / (model_var + datasheet_var) if model_var + datasheet_var > 0 else 1.0
-    if weight >= 1.0:
-        return remaining
-    # Below 0 when the weighed end-of-life age lies before the equivalent age: it would already have ended
-    # (``as_if_always`` keeps that end-of-life age and gives remaining life 0).
-    return tuple(float(np.exp(weight * np.log(a) + (1 - weight) * np.log(b))) - age for a, b in zip(model, datasheet))
 
 
 def as_if_always(assessment: pd.DataFrame, ages) -> pd.DataFrame:

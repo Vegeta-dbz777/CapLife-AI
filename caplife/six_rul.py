@@ -754,12 +754,39 @@ def _targets(data: dict, key: str, conditions: np.ndarray) -> np.ndarray:
     return data[key]
 
 
+# Without a recorded temperature, how fast a capacitor ages in real hours is unknown: it may run cool for decades or
+# be overstressed for days (real overstress tests end in tens to hundreds of hours, far sooner than any simulated
+# capacitor). So in training, this share of the examples with their temperature hidden has its whole time scale
+# (ages, gaps and the remaining time) stretched or squeezed by a factor drawn log-uniformly from 10^-2.5 to 10^0.5,
+# and the network learns to read the pace from the drift itself, not from how long simulated capacitors live.
+TIME_SCALE_SHARE = 0.5
+TIME_SCALE_DECADES = (-2.5, 0.5)
+TIME_COLUMNS = np.array([0, 1, 2 + 3 * N, 3 + 3 * N])  # log1p(hours / 1000) of both clocks' ages and gaps
+
+
+def rescale_time(x: np.ndarray, targets: np.ndarray, key: str, conditions: np.ndarray,
+                 rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """``x`` and its targets with the time scale of a random ``TIME_SCALE_SHARE`` of the examples without a
+    recorded temperature multiplied by a random factor (``TIME_SCALE_DECADES``); changed in place."""
+    rows = np.flatnonzero(~conditions[:, 0] & (rng.random(len(x)) < TIME_SCALE_SHARE))
+    if not rows.size:
+        return x, targets
+    scale = (10.0 ** rng.uniform(*TIME_SCALE_DECADES, rows.size)).astype(np.float32)
+    times = x[rows][:, :, TIME_COLUMNS]
+    x[np.ix_(rows, np.arange(x.shape[1]), TIME_COLUMNS)] = np.log1p(np.expm1(times) * scale[:, None, None])
+    if key == "mechanisms":
+        remaining = np.exp(targets[rows, :2]) - RUL_OFFSET_H
+        targets[rows, :2] = np.log(np.maximum(remaining, 0.0) * scale[:, None] + RUL_OFFSET_H)
+    return x, targets
+
+
 def _fit(net: nn.Module, loss_fn, train_data: dict, val: dict, key: str, rng, epochs: int):
     """Adam with plateau learning-rate decay and early stopping on a fixed validation mix."""
     keep_val = _random_masks(rng, len(val["x"]))
     cond_val = _random_condition_masks(rng, len(val["x"]))
-    x_v = torch.from_numpy(hide_indicators(val["x"], keep_val, cond_val, val["varying"]))
-    t_v, k_v = torch.from_numpy(_targets(val, key, cond_val)), torch.from_numpy(keep_val)
+    x_v, t_v = rescale_time(hide_indicators(val["x"], keep_val, cond_val, val["varying"]),
+                            _targets(val, key, cond_val).copy(), key, cond_val, rng)
+    x_v, t_v, k_v = torch.from_numpy(x_v), torch.from_numpy(t_v), torch.from_numpy(keep_val)
     x_train = train_data["x"]
     optimizer = torch.optim.Adam(net.parameters(), lr=3e-3)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.5, patience=4)
@@ -768,8 +795,9 @@ def _fit(net: nn.Module, loss_fn, train_data: dict, val: dict, key: str, rng, ep
         net.train()
         keep = _random_masks(rng, len(x_train))  # new hidden indicators and conditions every epoch
         conditions = _random_condition_masks(rng, len(x_train))
-        x_t = torch.from_numpy(hide_indicators(x_train, keep, conditions, train_data["varying"]))
-        t_t = torch.from_numpy(_targets(train_data, key, conditions))
+        x_t, t_t = rescale_time(hide_indicators(x_train, keep, conditions, train_data["varying"]),
+                                _targets(train_data, key, conditions).copy(), key, conditions, rng)
+        x_t, t_t = torch.from_numpy(x_t), torch.from_numpy(t_t)
         k_t = torch.from_numpy(keep)
         for batch in torch.from_numpy(rng.permutation(len(x_t))).split(512):
             optimizer.zero_grad()
@@ -1060,10 +1088,6 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
 class SixRULModel:
     """Loaded models plus the health, remaining-life and trend calculations the app shows."""
 
-    # Its simulated capacitors all last 1.0-1.15 times their rated life on the datasheet test, so its what-if
-    # predictions are weighed with the datasheet (``operating_conditions.datasheet_anchor``).
-    datasheet_prior = True
-
     def __init__(self, artifact_dir: Path):
         self.metadata = json.loads((artifact_dir / "metadata.json").read_text(encoding="utf-8"))
         hidden = self.metadata.get("hidden", HIDDEN)
@@ -1226,7 +1250,7 @@ def example_fleet(seed: int = 2027, devices_per_cause: int = 2) -> tuple[pd.Data
     life within the age limit), each cut off at a different stage of its life, so the example shows every failure
     mode and a range of health.
     """
-    measurements, meta = simulate_fleet(300, seed, prefix="POOL")  # about 1 in 7 end by gas: enough of each gas cause
+    measurements, meta = simulate_fleet(300, seed, prefix="POOL")  # about 1 in 9 end by gas: enough of each gas cause
     # Only capacitors that wear out within the age limit: the simulator has none, so its cool ones last centuries.
     meta = meta.loc[meta["eol_h"] <= arrhenius.LIFE_LIMIT_H[0]]
     meta = meta.assign(cause=meta["eol_cause"].str.split(", ").str[0])
