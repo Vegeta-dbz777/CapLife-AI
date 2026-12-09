@@ -1,9 +1,8 @@
 """Downloadable reports for Train The AI: a PDF and an Excel workbook.
 
 The PDF is the page as the user sees it, in the page's order: the data and the split, the data used,
-the test on capacitors the model never saw (the model table and the page's own test chart), the
-and the verdict. The
-Excel workbook has every table in full. Charts are the page's Altair charts, exported as on Monitor
+the test on capacitors the model never saw (the model table, the page's own test chart and each test
+capacitor) and the verdict. The Excel workbook has every table in full. Charts are the page's Altair charts, exported as on Monitor
 and Predict's report.
 """
 from __future__ import annotations
@@ -78,9 +77,10 @@ def pdf_bytes(view: TrainView) -> bytes:
                                                     leading=kw.pop("leading", size * 1.3), textColor=kw.pop("color", ink),
                                                     **kw)
     title = style("title", 20, font="DejaVu-Bold", leading=24)
-    h2 = style("h2", 14, font="DejaVu-Bold", spaceBefore=12, spaceAfter=6)
+    h2 = style("h2", 14, font="DejaVu-Bold", spaceBefore=12, spaceAfter=6, keepWithNext=1)
     body = style("body", 8.6)
     caption = style("caption", 8, color=muted)
+    keep_caption = style("keep_caption", 8, color=muted, keepWithNext=1, spaceAfter=3)  # a caption that titles what follows
     cell = style("cell", 7.2, leading=9)
     head_cell = style("head", 7.2, leading=9, color=muted)
     metric_label = style("mlabel", 8, color=muted)
@@ -157,21 +157,23 @@ def pdf_bytes(view: TrainView) -> bytes:
         story += [Spacer(1, 4), para(f"**{count(len(view.excluded), 'capacitor')} with outcomes could not be used**",
                                      caption), *reasons(view.excluded)]
     if view.tested is not None and len(view.tested):
-        story += [Spacer(1, 6), para("**What your data tested**", caption), Spacer(1, 3), grid(view.tested, [0.25, 0.75]),
+        story += [Spacer(1, 6), para("**What your data tested**", keep_caption), grid(view.tested, [0.25, 0.75]),
                   Spacer(1, 2), para(view.tested_note, caption)]
 
-    story += [Paragraph("2 · Test on capacitors the model never saw", h2), grid(view.model_table), Spacer(1, 8)]
+    # A heading stays on the page of what follows it, and the three-row model table is never split.
+    story += [KeepTogether([Paragraph("2 · Test on capacitors the model never saw", h2), grid(view.model_table)]),
+              Spacer(1, 8)]
     if view.turns is not None and len(view.turns):
         story += [KeepTogether([para("**Each experiment as the test**", caption), Spacer(1, 3), grid(view.turns)]),
                   Spacer(1, 8)]
     story += [
               KeepTogether([para(view.test_legend, caption), Spacer(1, 3), chart_image(view.test_chart)]),
-              Spacer(1, 6), para("**Each test capacitor**", caption), Spacer(1, 3), grid(view.test_table)]
+              Spacer(1, 6), para("**Each test capacitor**", keep_caption), grid(view.test_table)]
 
-    story += [Paragraph("3 · Verdict", h2),
-              message("info" if view.passed else "warning",
-                      view.verdict + "".join(f"\n• {reason}" for reason in view.reasons)),
-              Spacer(1, 4), para(view.checks, caption)]
+    story += [KeepTogether([Paragraph("3 · Verdict", h2),
+                            message("info" if view.passed else "warning",
+                                    view.verdict + "".join(f"\n• {reason}" for reason in view.reasons)),
+                            Spacer(1, 4), para(view.checks, caption)])]
     for warning in view.warnings:
         story += [Spacer(1, 4), message("warning", warning)]
 

@@ -209,7 +209,8 @@ def all_landmarks(readings: pd.DataFrame, labels: pd.DataFrame, signals: tuple[s
         evaluation_age = candidates[_pick(label.Cap_ID, len(candidates))][0]
         usable = [(age, values) for age, values in found if age < label.Last_alive_h]
         if evaluation_age >= label.Last_alive_h:
-            dropped[label.Cap_ID] = "Insufficient documented follow-up after its evaluation reading"
+            dropped[label.Cap_ID] = ("Too few readings before it was last seen working: the reading its forecast "
+                                     "would be tested from is not before that age")
             continue
         upper = math.inf if pd.isna(label.Failure_by_h) else float(label.Failure_by_h)
         for age, values in usable:
@@ -535,6 +536,22 @@ def _turn_row(experiment: str, test: pd.DataFrame, scores: dict, reasons: list[s
     }
 
 
+def check_inputs(measurements: pd.DataFrame, outcomes: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The validated readings and outcome labels, or the error that stops training: checked before any
+    training, so the page can show it as soon as the files are uploaded."""
+    missing = [column for column in OUTCOME_COLUMNS if column not in outcomes.columns]
+    if missing or outcomes.empty:
+        raise RealDataValidationError("The outcome file needs one row per capacitor with columns "
+                                      + ", ".join(OUTCOME_COLUMNS) + ".")
+    readings = validate_real_measurements(measurements)
+    labels = _labels(outcomes)
+    unknown = sorted(set(labels["Cap_ID"]) - set(readings["Cap_ID"]))
+    if unknown:
+        shown = ", ".join(unknown[:5]) + (" …" if len(unknown) > 5 else "")
+        raise RealDataValidationError(f"Outcome rows name capacitors with no measurements: {shown}")
+    return readings, labels
+
+
 def run_rul_workflow(measurements: pd.DataFrame, outcomes: pd.DataFrame, method: str,
                      calibration_experiment: str | None = None, test_experiment: str | None = None,
                      limits: dict | None = None, progress=None) -> dict:
@@ -549,18 +566,9 @@ def run_rul_workflow(measurements: pd.DataFrame, outcomes: pd.DataFrame, method:
     from caplife.six_rul import full_limits
 
     progress = progress or (lambda share, text: None)
-    missing = [column for column in OUTCOME_COLUMNS if column not in outcomes.columns]
-    if missing or outcomes.empty:
-        raise RealDataValidationError("The outcome file needs one row per capacitor with columns "
-                                      + ", ".join(OUTCOME_COLUMNS) + ".")
     limits = full_limits(limits)
-    readings = validate_real_measurements(measurements)
-    labels = _labels(outcomes)
+    readings, labels = check_inputs(measurements, outcomes)
     measured_ids = set(readings["Cap_ID"])
-    unknown = sorted(set(labels["Cap_ID"]) - measured_ids)
-    if unknown:
-        shown = ", ".join(unknown[:5]) + (" …" if len(unknown) > 5 else "")
-        raise RealDataValidationError(f"Outcome rows name capacitors with no measurements: {shown}")
     signals = signals_for(readings, labels["Cap_ID"])
     if not signals:
         raise RealDataValidationError(
