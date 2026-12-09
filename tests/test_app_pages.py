@@ -432,6 +432,10 @@ def test_train_the_ai_report_pdf_and_excel_match_the_page():
     text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages)
     for heading in ("1 · Data used", "2 · Test on capacitors the model never saw", "3 · Verdict", "Passed."):
         assert heading in text
+    # No heading is left alone at the foot of a page, and the model table is never split.
+    pages = [page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages]
+    for first, then in (("3 · Verdict", "Passed."), ("2 · Test on capacitors the model never saw", "Average lifetime only")):
+        assert any(first in page and then in page for page in pages), (first, then)
     assert "Remaining-life forecasts" not in text
     sheets = load_workbook(io.BytesIO(xlsx_bytes(view))).sheetnames
     assert sheets[0] == "Overview" and {"Model comparison", "Test results"} <= set(sheets)
@@ -451,6 +455,32 @@ def test_too_few_capacitors_to_train_turn_the_button_off_with_the_reason():
     assert next(b for b in app.button if b.label == "Train and test the model").disabled
     assert any("at least 15 capacitors with outcomes" in i.value and "These files have 5 capacitors" in i.value
                for i in app.info)
+
+
+def test_train_the_ai_names_the_bad_file_and_flags_outcome_mistakes_on_upload():
+    import io
+    measurements, outcomes = example_csvs()
+
+    def upload(measurement_file: bytes, outcome_file: bytes):
+        app = open_workspace("Train The AI")
+        uploaders = app.get("file_uploader")
+        uploaders[0].upload("m.csv", measurement_file, "text/csv")
+        uploaders[1].upload("o.csv", outcome_file, "text/csv")
+        app.run()
+        assert not app.exception, app.exception
+        assert not [b for b in app.button if b.label == "Train and test the model"]  # nothing to train yet
+        return " ".join(e.value for e in app.error)
+
+    # The two files in each other's boxes: the error names the file and says it looks like the other one.
+    swapped = upload(outcomes, measurements)
+    assert "The measurement file could not be read" in swapped and "It looks like the outcome file" in swapped
+    assert "The outcome file could not be read: The file is empty." in upload(measurements, b"")
+    # A mistake in the outcomes shows before any training, not after a click.
+    frame = pd.read_csv(io.BytesIO(outcomes), dtype=str, keep_default_na=False)
+    ghost = pd.concat([frame, frame.head(1).assign(Cap_ID="GHOST-1")]).to_csv(index=False).encode()
+    assert "Outcome rows name capacitors with no measurements: GHOST-1" in upload(measurements, ghost)
+    broken = frame.assign(Failure_mode="broken").to_csv(index=False).encode()
+    assert "Failure_mode must be limit, sudden or blank" in upload(measurements, broken)
 
 
 def test_suggested_model_names_drop_the_measurements_part_of_the_file_name():

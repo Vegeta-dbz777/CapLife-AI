@@ -25,7 +25,7 @@ from caplife.versioning import code_version
 from caplife.rul_workflow import (
     MAX_CENSOR_CONTRADICTIONS, MIN_CALIBRATION_DEVICES, MIN_TEST_COVERAGE, MIN_TEST_DEVICES,
     MIN_TEST_FAILURES, MIN_TRAINING_DEVICES, SPLIT_BY_DEVICE, SPLIT_BY_EXPERIMENT, SPLIT_ROTATE,
-    TEMPLATE_HELP, measurement_template_csv, outcome_template_csv, read_outcomes,
+    TEMPLATE_HELP, check_inputs, measurement_template_csv, outcome_template_csv, read_outcomes,
     run_rul_workflow,
 )
 
@@ -63,6 +63,17 @@ def _run(measurements: bytes, outcomes: bytes, method: str, calibration: str | N
         while len(_RESULTS) > MAX_RESULTS:
             _RESULTS.popitem(last=False)
     return result
+
+
+def _swapped_hint(kind: str, content: bytes) -> str:
+    """A hint when a file looks like the other kind: outcome columns in the measurement file, or readings in the
+    outcome file. (Text files only; an Excel file's columns aren't visible in its bytes.)"""
+    head = content[:4096].decode("utf-8", errors="ignore")
+    looks_like = "outcome" if "Last_alive_h" in head else "measurement" if "Hours" in head else None
+    if looks_like is None or looks_like == kind:
+        return ""
+    return (f" It looks like the {looks_like} file: check that each file is in its own box (measurements on the left, "
+            "outcomes on the right).")
 
 
 def _hours(value) -> str:
@@ -487,7 +498,7 @@ def _show_results(result: dict, attempts: int, context: dict) -> None:
                         icon=":material/table_view:", key="caplife_rul_report_xlsx")
     row.download_button("Full report (JSON)", json.dumps(report, indent=2, allow_nan=False),
                         "caplife_rul_report.json", mime="application/json", icon=":material/data_object:")
-    row.download_button("Test results (CSV)", result["test_table"].to_csv(index=False),
+    row.download_button("Test results (CSV)", result["test_table"].round(1).to_csv(index=False),
                         "caplife_rul_test_results.csv", mime="text/csv", icon=":material/download:")
 
 
@@ -504,14 +515,24 @@ def render() -> None:
         return
     measurements, outcomes, source = payload["measurements"], payload["outcomes"], payload["source"]
     settings = ("hours", "auto")  # hours unless a column says Days or Weeks; gauge pressure is detected
-    try:
-        outcome_frame = read_outcomes(outcomes, settings[0])
-        measurement_frame = read_experimental_csv(measurements, time_unit=settings[0], pressure=settings[1])
-    except INPUT_ERRORS as error:
-        st.error(f"The files could not be read: {error}")
-        return
+    frames = {}
+    for kind, content, read in (
+            ("measurement", measurements,
+             lambda: read_experimental_csv(measurements, time_unit=settings[0], pressure=settings[1])),
+            ("outcome", outcomes, lambda: read_outcomes(outcomes, settings[0]))):
+        try:
+            frames[kind] = read()
+        except INPUT_ERRORS as error:
+            st.error(f"The {kind} file could not be read: {error}" + _swapped_hint(kind, content))
+            return
+    measurement_frame, outcome_frame = frames["measurement"], frames["outcome"]
     show_notes(list(dict.fromkeys(payload["notes"] + measurement_frame.attrs.get("notes", [])
                                   + outcome_frame.attrs.get("notes", []))))
+    try:  # mistakes in the files are shown now, not after a click
+        check_inputs(measurement_frame, outcome_frame)
+    except INPUT_ERRORS as error:
+        st.error(f"The files can't be used for training: {error}" + _swapped_hint("measurement", measurements))
+        return
     experiments = sorted(outcome_frame["Experiment_ID"].astype(str).str.strip().unique()) \
         if "Experiment_ID" in outcome_frame else []
     measured = measurement_frame["Cap_ID"].astype(str).str.strip().nunique() if "Cap_ID" in measurement_frame else 0
