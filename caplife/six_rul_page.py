@@ -149,6 +149,12 @@ def _hours(value) -> str:
     return "—" if value is None or pd.isna(value) else f"{value:,.0f} h"
 
 
+# The five cards below the remaining-life chart.
+PROBABLE_RUL, RUL_RANGE = "Probable RUL", "80% Range Of RUL"
+FAILURE_AGE, FAILURE_AGE_RANGE = "Probable Failure Age", "80% Range of Failure Age"
+OVERALL_HEALTH = "Overall Remaining Health"
+
+
 def _compact(value: float) -> str:
     """Short enough that a range fits its card: 480, 6.6k, 61k."""
     return f"{value:,.0f}" if value < 1000 else f"{value / 1000:.1f}k" if value < 10_000 else f"{value / 1000:.0f}k"
@@ -1599,7 +1605,7 @@ def render() -> None:
     with st.container(border=True):
         condition_boxes, badges = _condition_inputs(str(device), conditions.latest(original),
                                                     conditions.latest(readings), limits)
-    messages, metrics, metrics_note, sections = [], [], None, []
+    messages, metrics, metric_helps, metrics_note, sections = [], [], [], None, []
 
     def say(level: str, text: str) -> None:
         """A message on the page, kept for the PDF report too."""
@@ -1640,11 +1646,12 @@ def render() -> None:
                               f"{equivalent[-1]:,.0f} h at yours)")
                            + ", unless the 15-year age limit caps it.")
                 detail += f" Remaining life is that age less its {last['Hours']:,.0f} h."
-        metrics = [("Remaining useful life", _hours(last["RUL_median_h"]), delta),
-                   ("80% range", "0 h" if last["RUL_high_h"] <= 0 else
+        metrics = [(PROBABLE_RUL, _hours(last["RUL_median_h"]), delta),
+                   (RUL_RANGE, "0 h" if last["RUL_high_h"] <= 0 else
                     f"{_compact(last['RUL_low_h'])}–{_compact(last['RUL_high_h'])} h", None),
-                   ("Predicted end-of-life age", _hours(_eol(last)), None),
-                   ("Overall health", "<1%" if 0 < last["Overall_health_pct"] < 0.5
+                   (FAILURE_AGE, _hours(_eol(last)), None),
+                   (FAILURE_AGE_RANGE, f"{_compact(max(_eol(last, 'low'), 0))}–{_compact(_eol(last, 'high'))} h", None),
+                   (OVERALL_HEALTH, "<1%" if 0 < last["Overall_health_pct"] < 0.5
                     else f"{last['Overall_health_pct']:.0f}%", None)]
         metrics_note = detail
         if recorded_last is not None and _past_end(last):
@@ -1659,14 +1666,15 @@ def render() -> None:
                     "aging studies" if not trained else
                     f"for {trained['scores']['trained']['inside']:.0%} of the failures on the test capacitors of "
                     f"“{trained['name']}”")
-        helps = [detail, f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f} h. The true remaining life fell "
-                         f"inside this range {coverage}.", None,
-                 "The share of the capacitor's whole life still ahead: remaining useful life ÷ predicted "
-                 "end-of-life age. Like them, it changes with the operating conditions. The parameter cards below "
-                 f"show how far each measured parameter has gone toward its limit (furthest: "
-                 f"{last['Limiting_indicator']})."]
-        for column, (name, value, change), tip in zip(st.columns(4), metrics, helps):
-            column.metric(name, value, change, delta_color="normal", help=tip)
+        metric_helps = [
+            detail, f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f} h. The true remaining life fell inside this "
+                    f"range {coverage}.",
+            "The capacitor's age at end of life: its present age plus the probable remaining life.",
+            f"{max(_eol(last, 'low'), 0):,.0f} – {_eol(last, 'high'):,.0f} h: the 80% range of remaining life, "
+            "counted as the capacitor's age at end of life.",
+            "The share of the capacitor's whole life still ahead: probable remaining life ÷ probable failure age. Like "
+            "them, it changes with the operating conditions. The parameter cards show how far each measured parameter "
+            f"has gone toward its limit (furthest: {last['Limiting_indicator']})."]
         used_now = limit_used(readings, limits)[list(measured)].iloc[-1]
         if used_now.max() >= 0.95:
             say("info", f"**{INDICATOR_LABELS[used_now.idxmax()]} is within 5% of your limit**, so end of life is "
@@ -1760,6 +1768,11 @@ def render() -> None:
             build = lambda hours: ("", _rul_chart(rul_assessment, actual_eol, rul_now, history, hours=hours, brush=True))
             charts = _show_zoomable([(f"caplife_six_zoom_{device}_rul", build)], columns=1)
             sections.append(ChartSection("Remaining-life prediction over time", notes, charts, columns=1))
+
+    if metrics:  # below the remaining-life chart: what it comes to, in five numbers (styled in interface.css)
+        with st.container(key="caplife_six_life_cards"):
+            for column, (name, value, change), tip in zip(st.columns(len(metrics)), metrics, metric_helps):
+                column.metric(name, value, change, delta_color="normal", help=tip)
 
     if trained:
         with st.expander(f"About “{trained['name']}” and how well it did on its test"):

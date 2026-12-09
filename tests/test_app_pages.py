@@ -66,14 +66,22 @@ def test_monitor_example_shows_fleet_and_capacitor_detail():
     upload_example(app)
     assert not app.exception
     assert metric(app, "Capacitors") == "12"  # two simulated capacitors per end-of-life cause
-    assert metric(app, "Remaining useful life").endswith(" h")
+    assert metric(app, "Probable RUL").endswith(" h")
     app.selectbox(key="caplife_six_device").set_value("DEMO_04").run()
     assert not app.exception
     from caplife.six_rul import SixRULModel, example_fleet
     from caplife.six_rul_page import ARTIFACT_DIR
     measurements, _ = example_fleet()
     expected = SixRULModel(ARTIFACT_DIR).assess(measurements.query("Cap_ID == 'DEMO_04'")).iloc[-1]
-    assert metric(app, "Overall health") == f"{expected['Overall_health_pct']:.0f}%"
+    assert metric(app, "Overall Remaining Health") == f"{expected['Overall_health_pct']:.0f}%"
+    labels = [m.label for m in app.metric]
+    assert labels[-5:] == ["Probable RUL", "80% Range Of RUL", "Probable Failure Age", "80% Range of Failure Age",
+                           "Overall Remaining Health"]  # the page's last cards: below the remaining-life chart
+    age = lambda value: [float(part.rstrip("k")) * (1000 if part.endswith("k") else 1)
+                         for part in value.removesuffix(" h").split("–")]
+    low, high = age(metric(app, "80% Range of Failure Age"))
+    middle = float(metric(app, "Probable Failure Age").split()[0].replace(",", ""))
+    assert low <= middle <= high
     assert not any(e.label.startswith("About the model") for e in app.expander)  # no built-in model card
 
 
@@ -137,7 +145,7 @@ def test_monitor_runs_with_only_three_parameters():
     assert not app.exception, app.exception
     assert any("Using 3 of 6 parameters" in c.value for c in app.caption)
     assert not app.info
-    assert metric(app, "Remaining useful life").endswith(" h")
+    assert metric(app, "Probable RUL").endswith(" h")
 
 
 def test_monitor_takes_user_limits_and_forecasts_parameter_trends():
@@ -150,10 +158,10 @@ def test_monitor_takes_user_limits_and_forecasts_parameter_trends():
     assert any("Predicted parameter trends to end of life" in m.value for m in app.markdown)
     reset = lambda: app.button(key=f"caplife_six_reset_{device}")
     assert reset().disabled  # nothing to reset while every limit is at its default
-    before = metric(app, "Overall health")
+    before = metric(app, "Overall Remaining Health")
     app.number_input(key=f"caplife_six_limit_{device}_Capacitance_uF").set_value(40.0).run()
     assert not app.exception
-    assert metric(app, "Overall health") != before or before == "100%"
+    assert metric(app, "Overall Remaining Health") != before or before == "100%"
     assert any("Custom limits:" in c.value for c in app.caption)
     assert not reset().disabled
     app.number_input(key=f"caplife_six_limit_{device}_Capacitance_uF").set_value(20.0).run()
@@ -169,8 +177,8 @@ def test_monitor_overall_health_follows_the_operating_conditions():
     upload_example(app)
     device = app.selectbox(key="caplife_six_device").value
     ambient = f"caplife_six_condition_{device}_Ambient_C"
-    percent = lambda: float(metric(app, "Overall health").rstrip("%"))
-    life = lambda: metric(app, "Remaining useful life")
+    percent = lambda: float(metric(app, "Overall Remaining Health").rstrip("%"))
+    life = lambda: metric(app, "Probable RUL")
     start, start_life = percent(), life()
     app.number_input(key=ambient).set_value(60.0).run()
     assert not app.exception, app.exception
@@ -210,17 +218,17 @@ def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():
     device = app.selectbox(key="caplife_six_device").value
     ambient = app.number_input(key=f"caplife_six_condition_{device}_Ambient_C")
     hours = lambda name: float(metric(app, name).split()[0].replace(",", ""))
-    end_before = hours("Predicted end-of-life age")
+    end_before = hours("Probable Failure Age")
     start = ambient.value
     ambient.set_value(start + 10.0).run()
     assert not app.exception, app.exception
-    end_after, life_after = hours("Predicted end-of-life age"), hours("Remaining useful life")
+    end_after, life_after = hours("Probable Failure Age"), hours("Probable RUL")
     fleet = app.dataframe[0].value
     row = fleet.loc[fleet["Capacitor"].astype(str) == str(device)].iloc[0]
     assert row["Ambient Temperature (°C)"] == start + 10.0 and row["Rated Temperature (°C)"] == 105.0
     age = row["Latest Reading (h)"]
     # Core = ambient + the same ripple heating, so the factor is Arrhenius between the two core temperatures.
-    detail = next(m for m in app.metric if m.label == "Remaining useful life").help
+    detail = next(m for m in app.metric if m.label == "Probable RUL").help
     factor = float(detail.split("its whole life is ")[1].split("×")[0])
     assert abs(factor - 0.5) < 0.08  # about 2x per 10 °C
     number = lambda text: float(text.split(" h")[0].replace(",", ""))
@@ -231,7 +239,7 @@ def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():
     assert abs(end_after - by_law) <= 1  # the explanation gives the card's own number, by the law alone
     assert "datasheet gives" not in detail  # nothing pulls it toward the rated life
     assert abs(life_after - (end_after - age)) <= 1
-    health = float(metric(app, "Overall health").rstrip("%"))
+    health = float(metric(app, "Overall Remaining Health").rstrip("%"))
     assert abs(health - 100 * life_after / end_after) <= 0.5 + 1e-9
     assert arrhenius.LIFE_LIMIT_H[1] > end_after
 
@@ -248,9 +256,9 @@ def test_monitor_what_if_past_end_of_life_shows_when_it_would_have_ended():
     app.number_input(key=f"caplife_six_condition_{device}_Ambient_C").set_value(140.0).run()  # far above the rating
     assert not app.exception, app.exception
     hours = lambda name: float(metric(app, name).split()[0].replace(",", ""))
-    assert hours("Remaining useful life") == 0 and metric(app, "Overall health") == "0%"
-    assert metric(app, "80% range") == "0 h"
-    end = hours("Predicted end-of-life age")
+    assert hours("Probable RUL") == 0 and metric(app, "Overall Remaining Health") == "0%"
+    assert metric(app, "80% Range Of RUL") == "0 h"
+    end = hours("Probable Failure Age")
     assert end < age
     warning = next(w.value for w in app.warning if "would have reached end of life" in w.value)
     assert f"{end:,.0f} h" in warning and f"{age:,.0f} h" in warning

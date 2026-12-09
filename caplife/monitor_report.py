@@ -95,13 +95,18 @@ def _detail(report: MonitorReport) -> list[tuple[str, str]]:
     last = report.assessment.iloc[-1]
     rows = [("Readings", f"{len(report.readings)} up to {float(last['Hours']):,.0f} h"),
             ("Parameters used", ", ".join(INDICATOR_LABELS[s] for s in report.measured)),
-            ("Overall health", f"{float(last['Overall_health_pct']):.0f}% (limiting: {last['Limiting_indicator']})")]
+            ("Overall Remaining Health",
+             f"{float(last['Overall_health_pct']):.0f}% (limiting: {last['Limiting_indicator']})")]
     if bool(last.get("End_of_life_reached")):
-        rows.append(("Remaining useful life", "0 h: an end-of-life limit is met"))
+        rows.append(("Probable RUL", "0 h: an end-of-life limit is met"))
     elif pd.notna(last.get("RUL_median_h")):
-        rows += [("Remaining useful life", _hours(last["RUL_median_h"])),
-                 ("80% range", f"{float(last['RUL_low_h']):,.0f} – {float(last['RUL_high_h']):,.0f} h"),
-                 ("Predicted end-of-life age", _hours(float(last["Hours"]) + float(last["RUL_median_h"])))]
+        # The failure age is kept with changed conditions (it can lie before the present age), else age + remaining life.
+        age = lambda part: (float(last[f"EOL_{part}_h"]) if pd.notna(last.get(f"EOL_{part}_h", np.nan))
+                            else float(last["Hours"]) + float(last[f"RUL_{part}_h"]))
+        rows += [("Probable RUL", _hours(last["RUL_median_h"])),
+                 ("80% Range Of RUL", f"{float(last['RUL_low_h']):,.0f} – {float(last['RUL_high_h']):,.0f} h"),
+                 ("Probable Failure Age", _hours(age("median"))),
+                 ("80% Range of Failure Age", f"{max(age('low'), 0):,.0f} – {age('high'):,.0f} h")]
     if report.changed_conditions:
         rows.append(("Operating conditions", "changed by the user; predictions as if the capacitor had always run at them (see Conditions)"))
     return rows
@@ -409,10 +414,6 @@ def pdf_bytes(report: MonitorReport) -> bytes:
     story += [KeepTogether([block] + ([Spacer(1, 4), chips] if chips else [])), Spacer(1, 8)]
     for level, text in view.messages:
         story += [message(level, text), Spacer(1, 6)]
-    if view.metrics:
-        story += [KeepTogether([metric_row(view.metrics)] +
-                               ([Spacer(1, 3), para(view.metrics_note, caption)] if view.metrics_note else [])),
-                  Spacer(1, 8)]
     if view.health_cards:
         gap = 8
         card_width = (width - 2 * gap) / 3
@@ -424,6 +425,11 @@ def pdf_bytes(report: MonitorReport) -> bytes:
                                   ("VALIGN", (0, 0), (-1, -1), "TOP")]))
         story.append(grid)
 
+    # As on the page: the five remaining-life numbers come right after the remaining-life chart, on its page.
+    cards = ([Spacer(1, 6), metric_row(view.metrics)]
+             + ([Spacer(1, 3), para(view.metrics_note, caption)] if view.metrics_note else [])) if view.metrics else []
+    rul_title = "Remaining-life prediction over time"
+
     # The page's charts, section by section
     for section in view.sections:
         heading = [Paragraph(_markup(section.title), h3)] + [para(note, caption) for note in section.notes]
@@ -432,7 +438,8 @@ def pdf_bytes(report: MonitorReport) -> bytes:
             continue
         if section.columns == 1:
             images = [chart_image(chart, width) for _, chart in section.charts]
-            story.append(KeepTogether(heading + [Spacer(1, 4), *images]))
+            story.append(KeepTogether(heading + [Spacer(1, 4), *images]
+                                      + (cards if section.title == rul_title else [])))
             continue
         gap = 14
         column = (width - gap) / 2
@@ -444,6 +451,10 @@ def pdf_bytes(report: MonitorReport) -> bytes:
             row.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                                      ("VALIGN", (0, 0), (-1, -1), "TOP"), ("BOTTOMPADDING", (0, 0), (-1, -1), 8)]))
             story.append(KeepTogether((heading + [Spacer(1, 4)] if index == 0 else []) + [row]))
+    if cards and not any(section.title == rul_title and section.charts and section.columns == 1
+                         for section in view.sections):  # no remaining-life chart to put them under
+        story.append(KeepTogether(cards))
+
     def footer(canvas, document):
         from reportlab.lib.utils import simpleSplit
         canvas.saveState()
