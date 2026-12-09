@@ -1250,7 +1250,7 @@ def example_fleet(seed: int = 2027, devices_per_cause: int = 2) -> tuple[pd.Data
     life within the age limit), each cut off at a different stage of its life, so the example shows every failure
     mode and a range of health.
     """
-    measurements, meta = simulate_fleet(300, seed, prefix="POOL")  # about 1 in 7 end by gas: enough of each gas cause
+    measurements, meta = simulate_fleet(300, seed, prefix="POOL")  # about 1 in 9 end by gas: enough of each gas cause
     # Only capacitors that wear out within the age limit: the simulator has none, so its cool ones last centuries.
     meta = meta.loc[meta["eol_h"] <= arrhenius.LIFE_LIMIT_H[0]]
     meta = meta.assign(cause=meta["eol_cause"].str.split(", ").str[0])

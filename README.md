@@ -50,7 +50,7 @@ maker's figure for 105 °C air at rated voltage and rated ripple current. The ap
 does not take it as a promise: a capacitor's own drift decides (see below).
 
 - **Rated life:** it is only the starting estimate of how fast the capacitor
-  ages; its own drift then shows whether it ages faster or slower. A part rated for twice the hours ages half as fast, and the
+  ages; its own drift then shows whether it ages faster or slower. A part rated for twice the hours is first assumed to age half as fast, and the
   hours count at the part's own rated temperature (3,000 h at 125 °C is far more
   than 3,000 h at 105 °C). Without it the model infers the series from the drift
   alone, and early predictions are wider.
@@ -103,7 +103,7 @@ vapour escape (both vary from capacitor to capacitor), and each capacitor has it
 own drift traits and ends at whichever limit it reaches first. At the rated
 temperature, rated voltage and rated ripple current (the datasheet endurance
 test, with 5 K of ripple heating) half of the capacitors end before their rated
-life and half after: a 5,000 h part, 80% between about 3,200 and 7,600 h, some
+life and half after: a 5,000 h part, 80% between about 3,200 and 7,500 h, some
 under 2,500 h and some over 10,000 h. 80% of the capacitors of one series end within
 about 1.25× either way of their series' life. The simulated capacitors carry no age limit, so the network
 learns the Arrhenius law alone; the app applies the 15-year age limit on top.
@@ -114,7 +114,7 @@ higher operating frequencies); half of the capacitors change operating condition
 part-way through life; leakage current generates hydrogen by Faraday's law, at a
 rate that follows the same Arrhenius factor as wear-out (times V/V_rated), and
 retained hydrogen raises internal pressure and bulges the case. End of life is the
-first parameter to reach its limit; about 1 in 7 capacitors end by gas (case
+first parameter to reach its limit; about 1 in 9 capacitors end by gas (case
 expansion, H₂ or pressure), more often at lower voltage and with high leakage,
 the rest by wear-out.
 
@@ -145,8 +145,10 @@ of the true remaining life):
 
 Without the rated life the typical error is about the same (12%, 15%, 17%, 27%):
 the rated life only sets the starting estimate, and each capacitor's own drift
-decides. Knowing the conditions also helps less than it would if lives followed the
-datasheet, because most of the spread is the capacitor's own chemistry. With the
+decides. Knowing the recorded conditions barely changes the typical error (with
+capacitance and ESR alone it is even slightly higher), because the drift already
+shows how fast a capacitor ages and most of the spread is its own chemistry; the
+conditions matter for what happens next, when they change or are planned to. With the
 default limits the 80% range comes out slightly narrow (76–79% across the 63
 combinations with conditions recorded, 80–84% without), because it
 is calibrated on capacitors with a mix of user limits. These test lives are the
@@ -192,13 +194,13 @@ Status: Good above 70% health, Watch from 40%, Critical below.
 These figures hold for the simulator only: the coefficients are illustrative.
 On real capacitors from three public aging studies the built-in model was not
 reliable. It reads the pace of aging from the drift itself (during training, half
-the capacitors without a recorded temperature had their time scale stretched or
-shrunk up to 300× faster or 3× slower), so on the PoFINN overstress test its typical
+the examples without a recorded temperature, redrawn every pass, had their time
+scale made up to 300× faster or 3× slower), so on the PoFINN overstress test its typical
 error was 29% of the true remaining life, below the trend line's 39%, and the true
 value was inside the 80% range 64% of the time. In the faster NASA EOS-2 test real
 capacitors lost capacitance within tens of hours, faster than any simulated one, and
-the model predicted about 4.6× too long; in the slow NASA ES14 test it predicted about
-a quarter of the true remaining life. In both the true value was rarely inside the
+the model's typical prediction was 217 h against a true 47 h; in the slow NASA ES14
+test it was 242 h against a true 899 h. In both the true value was rarely inside the
 80% range. Monitor and Predict shows the
 numbers under *About the model*. Retrain with
 `python -m caplife.six_rul --output artifacts/six_rul`, then rerun the real-capacitor

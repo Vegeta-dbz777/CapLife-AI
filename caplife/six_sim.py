@@ -34,7 +34,7 @@ illustration and none is calibrated against a real capacitor series:
   * each capacitor's own drift traits (how fast capacitance, ESR and leakage move as it
     dries out, how much gas it makes): it ends at whichever limit it reaches first.
   So capacitors fail early or late around their rated life as these combine (for a
-  5,000 h part on the endurance test, 80% between about 3,200 and 7,600 h; about half
+  5,000 h part on the endurance test, 80% between about 3,200 and 7,500 h; about half
   before 5,000 h), and the spread is equal by ratio, as the multiplying physics makes it.
 - Each capacitor has its own rated voltage, rated ripple current, operating
   frequency, ambient temperature, applied voltage and ripple current, and half
@@ -105,7 +105,7 @@ def random_limits(rng: np.random.Generator) -> dict:
 ATMOSPHERE_KPA = 101.325
 FARADAY_ML_PER_AS = 0.116  # mL of H2 at 0 °C and 1 atm per ampere-second
 MEASUREMENT_TEMP_K = 298.15
-H2_EFFICIENCY = 0.004  # median fraction of leakage charge that generates H2 (about 1 in 7 capacitors end by gas)
+H2_EFFICIENCY = 0.004  # median fraction of leakage charge that generates H2 (about 1 in 9 capacitors end by gas)
 EXPANSION_NOISE_UM = 0.25  # standard deviation of a precise laser displacement measurement
 NOISE = {"Capacitance_uF": 0.003, "ESR_ohm": 0.015, "Leakage_uA": 0.03, "H2_Generated_mL_STP": 0.02}
 

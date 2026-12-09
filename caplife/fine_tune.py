@@ -522,7 +522,7 @@ def train(histories: dict, labels: dict, modes: dict, training: list, signals: t
 
 # Bump when the model inputs or the package layout change; older packages then ask to be trained again.
 MODEL_FORMAT = 4  # 2: Arrhenius aging time and activation energies; 3: separate wear-out and gas clocks;
-# 4: datasheet-anchored aging (rated life, voltage squared, one Arrhenius law for both clocks, 15-year cap)
+# 4: rated-life-scaled aging clock (rated life, voltage squared, one Arrhenius law for both clocks, 15-year cap)
 
 
 class ModelFormatError(ValueError):

@@ -155,7 +155,7 @@ def _life_on_the_datasheet_test(six_sim, device) -> float:
 def test_simulated_lives_come_from_chemistry_and_fall_early_or_late_around_the_rated_life():
     """On the datasheet test a simulated capacitor's life is not tied to its rated life: its series, electrolyte
     fill, seal and own drift traits move it, so about half end before the rated life and half after, with the same
-    spread by ratio either way (a 5,000 h part: 80% within about 3,200-7,600 h), and some far from it either way."""
+    spread by ratio either way (a 5,000 h part: 80% within about 3,200-7,500 h), and some far from it either way."""
     from caplife import six_sim
     rng = np.random.default_rng(5)
     ratios = []
