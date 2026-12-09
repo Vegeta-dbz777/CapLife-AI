@@ -23,7 +23,7 @@ from caplife.upload_ui import kept_file_uploader, show_notes
 from caplife.real_data import RealDataValidationError, validate_real_measurements
 from caplife.six_rul import (
     INDICATOR_LABELS, LIMIT_KEYS, MIN_READINGS, SixRULModel, current_limit_used, full_limits, limit_used,
-    rating_inputs, subset_key, value_at_fraction,
+    rating_inputs, value_at_fraction,
 )
 from caplife import arrhenius
 from caplife import operating_conditions as conditions
@@ -379,8 +379,10 @@ def _limit_inputs(device: str, measured: tuple[str, ...]) -> dict:
             help=("Not measured for this capacitor." if signal not in measured else
                   f"Allowed: {_shown_limit(signal, low):g} to {_shown_limit(signal, high):g}, the range the model "
                   "was trained on."), **kwargs)
-    st.button("Reset to defaults", on_click=reset, key=f"caplife_six_reset_{device}")
-    return full_limits(_user_limits(stored.get(device)))
+    own = _user_limits(stored.get(device))
+    st.button("Reset to defaults", on_click=reset, key=f"caplife_six_reset_{device}",
+              disabled=all(np.isclose(value, EOL_LIMITS[key]) for key, value in own.items()))
+    return full_limits(own)
 
 
 def _limit_boxes(limits: dict, measured: tuple[str, ...]) -> list[tuple[str, str, bool]]:
@@ -1293,141 +1295,6 @@ def _names(signals) -> str:
     return labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
 
 
-def _model_card(measured: tuple[str, ...]) -> None:
-    meta = _model().metadata
-    key = subset_key(measured)
-    neural = meta["test_metrics_by_subset"][key]
-    trend = meta["trend_baseline_by_subset"].get(key)
-    full = meta["test_metrics_by_subset"][subset_key(SIGNALS)]
-    fleets = meta["fleets"]
-    st.markdown(
-        f"- **Network:** a GRU (recurrent neural network) reads up to the last {meta['window']} readings. Each "
-        "indicator enters as the fraction of its limit already used, with a flag saying whether it was measured "
-        "and the limit it is measured against. Temperature and voltage act through the **Arrhenius equation** "
-        "exp(Eₐ/k_B (1/T_ref − 1/T)) at the recorded core temperature T (kelvin), separately for the two ways "
-        "life ends. **Wear-out** (capacitance, ESR or leakage reaching its limit) runs on an aging clock: each real "
-        "hour counts as the wear-out Arrhenius factor relative to a 105 °C core (activation energy 0.72 eV: life "
-        "doubles every 10 °C cooler, as datasheets state), times (V/V_rated)², times 4,000 h over the datasheet "
-        "rated life (when given), and, with the ambient above the capacitor's rated temperature (105 °C if not "
-        "given), a further 2× for every 3 °C over it (about 1.26× per °C). **Gas** (H₂, internal pressure or case "
-        "expansion reaching its limit) runs on a gas clock at the same Arrhenius factor and rated-life scaling, "
-        "times V/V_rated. One part of the network predicts the remaining time to the wear-out limits on the aging "
-        "clock, and it does not read the gas clock, so the conditions ahead cannot change it; another predicts the "
-        "remaining time to the gas limits on the gas clock. Each is divided by its clock's rate at the latest "
-        "conditions (taken to continue) and remaining life is whichever comes first (10th, 50th and 90th "
-        "percentiles). Below the rated temperature, a temperature change therefore changes remaining life by exactly "
-        "the Arrhenius factor, whichever way the life ends. On top, total life is capped at an age limit of about "
-        "15 years (80% range 14–16 years), as manufacturers cap their life formulas: however cool and lightly "
-        "loaded, the seal and electrolyte do not last for ever. Without a recorded temperature, both clocks are "
-        "real hours. The rated life only sets where the network starts: a capacitor's own drift then shows whether "
-        "it ages faster or slower than its rating, so with few readings the 80% range is wide and it narrows as "
-        "readings come in. During training, indicators and conditions were hidden at random, so the same network "
-        "predicts from any combination of them.\n"
-        f"- **Training data:** {fleets['train']['capacitors']:,} simulated capacitors "
-        f"({fleets['train']['predictions']:,} prediction points) from a physics-inspired simulator: "
-        "wear-out (electrolyte loss), whose rate follows the Arrhenius equation in kelvin relative to a 105 °C "
-        "core (activation energy drawn per capacitor, 0.6–0.85 eV) and the square of applied over rated voltage, "
-        "lowers capacitance and raises ESR and leakage. Each capacitor's life comes from its chemistry, not its "
-        "datasheet: its series ages faster or slower than its rating (1,000–15,000 h series), its electrolyte fill "
-        "and seal leak vary from capacitor to capacitor, and it ends at whichever limit its own drift reaches "
-        "first. On the datasheet endurance test (rated temperature, voltage and ripple current) half of them end "
-        "before their rated life and half after, 80% between about 0.64 and 1.5 times it. Ripple current heats the "
-        "core (less at higher operating "
-        "frequencies, where ESR is lower), and half of the capacitors change operating conditions part-way "
-        "through life; the leakage current generates hydrogen by Faraday's law, at a rate that follows the same "
-        "Arrhenius factor; retained hydrogen raises internal pressure and bulges the case. "
-        "Coefficients are illustrative, not fitted to a real capacitor series.\n"
-        "- **End of life:** the first parameter to reach the limit you set. Defaults: capacitance loss "
-        f"{EOL_LIMITS['capacitance_loss_pct']:.0f}%, ESR {EOL_LIMITS['esr_ratio']:g}× initial, leakage "
-        f"{EOL_LIMITS['leakage_ratio']:g}× initial, case expansion {EOL_LIMITS['expansion_um']:g} µm, H₂ generated "
-        f"{EOL_LIMITS['h2_ml']:g} mL, internal pressure {EOL_LIMITS['pressure_abs_kpa']:g} kPa (vent). The networks "
-        "were trained on simulated capacitors with limits drawn at random from the ranges the limit boxes allow "
-        "(30% kept the defaults), so they predict the time to the limits you set. The default expansion and H₂ "
-        "limits are the levels at "
-        "which a typical simulated capacitor reaches the vent pressure.\n"
-        f"- **80% range:** calibrated on {fleets['calibration']['capacitors']:,} further simulated capacitors "
-        "(conformalized quantile regression), separately for every combination of measured parameters, so it "
-        "widens when fewer parameters are available.\n"
-        "- **Parameter trends:** a second GRU reads the same inputs and forecasts each parameter at 10%, 20%, ..., "
-        "100% of the predicted remaining life, as a median path that never improves (aging damage does not heal) "
-        "and an 80% range calibrated on the same capacitors. It learned from the simulated capacitors' true "
-        "paths to end of life."
-    )
-    st.markdown(f"**Test on {fleets['test']['capacitors']:,} simulated capacitors the model never saw**, with the "
-                f"default limits ({neural['predictions']:,} predictions), using {_names(measured)}")
-
-    def row(method, metrics):
-        return {"Method": method, "Typical error (h)": metrics["median_absolute_error_h"],
-                "Typical relative error": metrics.get("median_relative_error"),
-                "True RUL inside 80% range": metrics.get("interval_coverage"),
-                "Typical 80% range width (h)": metrics.get("median_interval_width_h")}
-
-    rows = [row("Neural network (GRU), these parameters, with operating conditions", neural)]
-    bare = meta.get("test_metrics_by_subset_without_conditions", {}).get(key)
-    if bare:
-        rows.append(row("Neural network (GRU), these parameters, without operating conditions", bare))
-    custom = meta.get("test_metrics_by_subset_custom_limits", {}).get(key)
-    if custom:
-        rows.append(row("Neural network (GRU), these parameters, random limits", custom))
-    if key != subset_key(SIGNALS):
-        rows.append(row("Neural network (GRU), all six parameters", full))
-    if trend:
-        rows.append(row("Trend line to nearest limit, these parameters", trend))
-    table(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
-        "Typical error (h)": st.column_config.NumberColumn(format="%.0f"),
-        "Typical relative error": st.column_config.NumberColumn(format="percent"),
-        "True RUL inside 80% range": st.column_config.NumberColumn(format="percent"),
-        "Typical 80% range width (h)": st.column_config.NumberColumn(format="%.0f"),
-    })
-    st.caption("Typical error is the median absolute difference between predicted and true remaining life. "
-               f"The random-limits row is a further {fleets.get('test_custom', {}).get('capacitors', 0):,} test "
-               "capacitors, each with its own limits drawn from the allowed ranges. "
-               "Retrain with `python -m caplife.six_rul`.")
-    _real_capacitor_section()
-
-
-def _real_capacitor_section() -> None:
-    """How the built-in model did on real capacitors from public aging studies."""
-    from caplife.real_capacitor_check import stored
-
-    result = stored()
-    st.markdown("**Test on real capacitors from public aging studies**")
-    if result is None:
-        st.markdown("Not yet tested with this version of the model. Run `python -m caplife.real_capacitor_check`.")
-        return
-    rows = [{"Study": study["study"], "Capacitors": study["crossed"],
-             "End of life": f"capacitance loss {study['limit_pct']:g}%",
-             "Typical true remaining life (h)": study["median_true_rul_h"],
-             "Typical predicted remaining life (h)": study["median_predicted_rul_h"],
-             "Typical relative error": study["median_relative_error"],
-             "Trend line typical relative error": study["trend_median_relative_error"],
-             "True RUL inside 80% range": study["interval_coverage"]} for study in result["studies"]]
-    table(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
-        "Capacitors": st.column_config.NumberColumn(help="Capacitors that reached the limit during the study."),
-        "End of life": st.column_config.TextColumn(
-            help="Chosen so most capacitors in the study reached it. Only capacitance (and ESR in NASA ES14) was "
-                 "measured; no operating conditions were given to the model."),
-        "Typical true remaining life (h)": st.column_config.NumberColumn(format="%.0f"),
-        "Typical predicted remaining life (h)": st.column_config.NumberColumn(format="%.0f"),
-        "Typical relative error": st.column_config.NumberColumn(
-            format="percent", help="Median of |predicted − true| ÷ true remaining life, over every reading taken "
-                                   "before the capacitor reached the limit."),
-        "Trend line typical relative error": st.column_config.NumberColumn(
-            format="percent", help="The same for a straight line through the last three readings, extended to the "
-                                   "limit."),
-        "True RUL inside 80% range": st.column_config.NumberColumn(format="percent"),
-    })
-    st.markdown(
-        "**The built-in model is not reliable on these real capacitors.** It reads the pace of aging from the "
-        "drift itself, so on the PoFINN overstress test it did better than the trend line and the true remaining "
-        "life was inside the 80% range for about two thirds of the readings. In the faster NASA EOS-2 test, real "
-        "capacitors lost capacitance within tens of hours, faster than any simulated one, and the model predicted "
-        "several times too long. In the slow NASA ES14 test it predicted too short. In both the true remaining "
-        "life was rarely inside the 80% range. To get reliable forecasts for your "
-        "capacitors, train the model on Train The AI with readings and failures from the same capacitor type and "
-        "conditions. Its test then shows how well it does on them.")
-
-
 def _trained_card(info: dict) -> None:
     """The trained model's own story: what it learned from and how it did on capacitors it never saw."""
     st.markdown(
@@ -1533,9 +1400,9 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
                   AMBIENT_FROM_CORE if column == "Ambient_C" and np.isfinite(recorded.get("Core_C", np.nan)) else
                   "Not recorded in the data."),
             **kwargs)
-    ratings = [f"{label.removeprefix('Rated ').capitalize()} {_rating_text(recorded, column, unit)}"
+    ratings = [f"{RATING_LABELS[column]} = {_rating_text(recorded, column, unit)}"
                for column, label, unit in conditions.RATING_INPUTS]
-    st.caption("Datasheet ratings (fixed): " + " · ".join(ratings), help=RATINGS_HELP)
+    st.caption("Datasheet ratings: " + " ; ".join(ratings), help=RATINGS_HELP)
     row = st.container(horizontal=True, vertical_alignment="center")
     row.button("Reset to recorded conditions", on_click=reset, key=f"caplife_six_condition_reset_{device}",
                disabled=not own)
@@ -1564,11 +1431,15 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
     return boxes, badges
 
 
+RATING_LABELS = {"Rated_Temp_C": "Rated Temperature", "Rated_V": "Rated Voltage",
+                 "Rated_Ripple_A": "Rated Ripple current", "Rated_Life_h": "Rated Lifetime"}
+
+
 def _rating_text(recorded: pd.Series, column: str, unit: str) -> str:
     """A datasheet rating from the file, for display: 105 °C used for a missing rated temperature."""
     value = recorded.get(column, np.nan)
     if np.isfinite(value) and value > 0:
-        return f"{value:,.4g} {unit}"
+        return f"{value:,.0f} {unit}" if value >= 1000 else f"{value:,.4g} {unit}"
     return f"{conditions.RATED_TEMP_C:g} {unit} (assumed)" if column == "Rated_Temp_C" else "not in the file"
 
 
@@ -1785,7 +1656,7 @@ def render() -> None:
             detail += (f" Chance its life ends in a sudden failure (open circuit, short, vent) rather than at a limit: "
                        f"{last['Sudden_failure_chance']:.0%}.")
         coverage = ("about 80% of the time on simulated test capacitors, but less often on real ones from public "
-                    "aging studies (see About the model)" if not trained else
+                    "aging studies" if not trained else
                     f"for {trained['scores']['trained']['inside']:.0%} of the failures on the test capacitors of "
                     f"“{trained['name']}”")
         helps = [detail, f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f} h. The true remaining life fell "
@@ -1893,9 +1764,6 @@ def render() -> None:
     if trained:
         with st.expander(f"About “{trained['name']}” and how well it did on its test"):
             _trained_card(trained)
-    else:
-        with st.expander("About the model and how well it did on simulated and real capacitors"):
-            _model_card(measured)
 
     st.subheader("Downloads", help="The PDF and Excel reports cover the fleet, the selected capacitor (limits, "
                                    "operating conditions, health, forecasts, remaining life) and a data check. They "

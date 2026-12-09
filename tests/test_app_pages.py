@@ -74,11 +74,7 @@ def test_monitor_example_shows_fleet_and_capacitor_detail():
     measurements, _ = example_fleet()
     expected = SixRULModel(ARTIFACT_DIR).assess(measurements.query("Cap_ID == 'DEMO_04'")).iloc[-1]
     assert metric(app, "Overall health") == f"{expected['Overall_health_pct']:.0f}%"
-    card = next(e for e in app.expander if e.label.startswith("About the model"))
-    assert "real capacitors" in card.label
-    assert any("not reliable on these real capacitors" in m.value for m in card.markdown)
-    studies = next(d.value for d in card.dataframe if "Study" in d.value.columns)["Study"].tolist()
-    assert studies == ["NASA EOS-2", "PoFINN", "NASA ES14"]
+    assert not any(e.label.startswith("About the model") for e in app.expander)  # no built-in model card
 
 
 def test_monitor_pdf_report_is_the_page_as_shown():
@@ -152,11 +148,20 @@ def test_monitor_takes_user_limits_and_forecasts_parameter_trends():
     assert len(boxes) == 6  # the six limits only: the temperature law runs in the background
     assert not any(box.key.endswith(("_ev", "_heating_k")) for box in app.number_input)
     assert any("Predicted parameter trends to end of life" in m.value for m in app.markdown)
+    reset = lambda: app.button(key=f"caplife_six_reset_{device}")
+    assert reset().disabled  # nothing to reset while every limit is at its default
     before = metric(app, "Overall health")
     app.number_input(key=f"caplife_six_limit_{device}_Capacitance_uF").set_value(40.0).run()
     assert not app.exception
     assert metric(app, "Overall health") != before or before == "100%"
     assert any("Custom limits:" in c.value for c in app.caption)
+    assert not reset().disabled
+    app.number_input(key=f"caplife_six_limit_{device}_Capacitance_uF").set_value(20.0).run()
+    assert reset().disabled  # back at the default by hand: greyed out again
+    app.number_input(key=f"caplife_six_limit_{device}_ESR_ohm").set_value(150.0).run()
+    reset().click().run()
+    assert not app.exception and reset().disabled
+    assert app.number_input(key=f"caplife_six_limit_{device}_ESR_ohm").value == 100.0
 
 
 def test_monitor_overall_health_follows_the_operating_conditions():
@@ -191,7 +196,8 @@ def test_monitor_warns_when_the_ambient_runs_above_the_rating():
     keys = {getattr(box, "key", "") for box in app.number_input}
     assert not any(f"_{column}" in key for key in keys for column in ("Rated_Temp_C", "Rated_V", "Rated_Ripple_A",
                                                                          "Rated_Life_h"))
-    assert any(c.value.startswith("Datasheet ratings (fixed): Temperature 105 °C") for c in app.caption)
+    assert any(c.value.startswith("Datasheet ratings: Rated Temperature = 105 °C ; Rated Voltage = ")
+               for c in app.caption)
 
 
 def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():

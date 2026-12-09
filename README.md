@@ -201,8 +201,7 @@ value was inside the 80% range 64% of the time. In the faster NASA EOS-2 test re
 capacitors lost capacitance within tens of hours, faster than any simulated one, and
 the model's typical prediction was 217 h against a true 47 h; in the slow NASA ES14
 test it was 242 h against a true 899 h. In both the true value was rarely inside the
-80% range. Monitor and Predict shows the
-numbers under *About the model*. Retrain with
+80% range. Retrain with
 `python -m caplife.six_rul --output artifacts/six_rul`, then rerun the real-capacitor
 check with `python -m caplife.real_capacitor_check`.
 
