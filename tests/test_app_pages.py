@@ -200,12 +200,22 @@ def test_monitor_warns_when_the_ambient_runs_above_the_rating():
     # 2x per 3 °C above the 105 °C rating: 2 ** (20 / 3) = 101.6x at 125 °C.
     ambient = next(w.value for w in app.warning if "Ambient 125 °C is above the 105 °C rated temperature" in w.value)
     assert "outside the part's specification" in ambient and "101.6 times faster" in ambient and "best case" in ambient
-    # Ratings come from the datasheet: shown, never editable.
+    # Ratings come from the datasheet: never editable, and shown in the fleet table, not under the condition boxes.
     keys = {getattr(box, "key", "") for box in app.number_input}
     assert not any(f"_{column}" in key for key in keys for column in ("Rated_Temp_C", "Rated_V", "Rated_Ripple_A",
                                                                          "Rated_Life_h"))
-    assert any(c.value.startswith("Datasheet ratings: Rated Temperature = 105 °C ; Rated Voltage = ")
-               for c in app.caption)
+    assert not any(c.value.startswith("Datasheet ratings") for c in app.caption)
+    labels = [box.label for box in app.number_input if f"caplife_six_condition_{device}_" in (box.key or "")]
+    assert labels == ["Ambient temperature (°C)", "Applied voltage (V)", "Applied ripple (A)", "Operating frequency (Hz)"]
+    # The fleet table: each applied value beside its rating, the applied ones as changed; no ratios, no rated life.
+    fleet = app.dataframe[0].value
+    columns = list(fleet.columns)
+    order = ["Ambient Temperature (°C)", "Rated Temperature (°C)", "Applied Voltage (V)", "Rated Voltage (V)",
+             "Applied Ripple (A)", "Rated Ripple (A)", "Operating Frequency (Hz)"]
+    assert columns[-len(order):] == order
+    assert not {"Voltage / Rated", "Ripple / Rated"} & set(columns) and not any("Life" in c for c in columns)
+    row = fleet.loc[fleet["Capacitor"].astype(str) == str(device)].iloc[0]
+    assert row["Ambient Temperature (°C)"] == 125.0 and row["Rated Temperature (°C)"] == 105.0
 
 
 def test_monitor_what_if_scales_the_whole_life_by_the_arrhenius_factor():

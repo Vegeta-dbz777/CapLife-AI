@@ -34,8 +34,8 @@ def test_train_workbook_shows_whole_hours_and_plain_text():
 def test_pdf_columns_are_wide_enough_for_their_longest_word():
     from reportlab.pdfbase.pdfmetrics import stringWidth
     from caplife.monitor_report import _column_widths
-    headers = ["Capacitor", "Parameters", "Remaining Life, 80% Range (h)", "Ambient Temperature (°C)", "Rated Temperature (°C)", "Ripple / Rated"]
-    widths = _column_widths([headers, ["C01", "6 of 6", "1,537 – 2,210", "111", "105", "96%"]], [1, 1, 1.5, 1, 1, 1],
+    headers = ["Capacitor", "Parameters", "Remaining Life, 80% Range (h)", "Ambient Temperature (°C)", "Rated Temperature (°C)", "Applied Ripple (A)"]
+    widths = _column_widths([headers, ["C01", "6 of 6", "1,537 – 2,210", "111", "105", "1.951"]], [1, 1, 1.5, 1, 1, 1],
                             500, "Helvetica", 7.2)
     assert abs(sum(widths) - 500) < 1e-6
     for header, w in zip(headers, widths):

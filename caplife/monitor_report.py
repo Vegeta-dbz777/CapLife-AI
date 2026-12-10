@@ -24,7 +24,7 @@ DISCLAIMER = ("Demonstration model: the neural networks learned from simulated c
 UNITS = {"Capacitance_uF": "µF", "ESR_ohm": "Ω", "Leakage_uA": "µA", "Case_Expansion_um": "µm",
          "H2_Generated_mL_STP": "mL", "Pressure_Abs_kPa": "kPa"}
 CONDITION_NAMES = {"Ambient_C": "Ambient temperature (°C)", "Core_C": "Core temperature (°C)",
-                   "Voltage_V": "Applied voltage (V)", "Rated_V": "Rated voltage (V)", "Ripple_A": "Ripple current (A)",
+                   "Voltage_V": "Applied voltage (V)", "Rated_V": "Rated voltage (V)", "Ripple_A": "Applied ripple (A)",
                    "Rated_Ripple_A": "Rated ripple current (A)", "Ripple_Hz": "Operating frequency (Hz)",
                    "Rated_Temp_C": "Rated temperature (°C)", "Rated_Life_h": "Rated life (h)"}
 # As the limit boxes on the page show them: ESR and leakage as a rise in percent.
@@ -196,8 +196,8 @@ def _fleet_cell(column: str, value) -> str:
         return "—"
     if column == "Overall Health (%)":
         return f"{float(value):.0f}%"
-    if column in ("Voltage / Rated", "Ripple / Rated"):
-        return f"{float(value):.0f}%"
+    if column in ("Applied Ripple (A)", "Rated Ripple (A)"):
+        return f"{float(value):,.4g}"
     if isinstance(value, (int, float, np.integer, np.floating)):
         return f"{float(value):,.0f}"
     return str(value)

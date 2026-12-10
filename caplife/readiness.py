@@ -24,7 +24,7 @@ CONTEXT = (
     ("Core_C", "Core temperature", "°C"),
     ("Voltage_V", "Applied voltage", "V"),
     ("Rated_V", "Rated voltage", "V"),
-    ("Ripple_A", "Ripple current", "A"),
+    ("Ripple_A", "Applied ripple", "A"),
     ("Rated_Ripple_A", "Rated ripple current", "A"),
     ("Ripple_Hz", "Operating (ripple) frequency", "Hz"),
     ("Rated_Temp_C", "Rated temperature", "°C"),
