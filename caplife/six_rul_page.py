@@ -340,12 +340,6 @@ def _device_limits(devices) -> dict:
 AMBIENT_FROM_CORE = ("Not recorded in the data, but the core temperature is. The ambient it ran in is taken as the "
                      "core temperature less its ripple heating, so a value entered here moves the core temperature by "
                      "the difference.")
-RATINGS_HELP = ("The capacitor's datasheet ratings, read from the file (Rated_Temp_C, Rated_V, Rated_Ripple_A, "
-                "Rated_Life_h). They are set by the manufacturer, so they cannot be changed here. Below the rated "
-                "temperature aging follows the Arrhenius law; with the ambient above it, the capacitor is outside its "
-                "specification and ages a further 2× faster for every 3 °C over. The rated life is only the starting "
-                "estimate of how fast the capacitor ages: its own drift then shows whether it ages faster or slower. "
-                "105 °C is used when no rated temperature is given.")
 
 
 def _user_limits(limits: dict | None) -> dict:
@@ -450,9 +444,7 @@ def _fleet_table(results: dict, actual: dict | None = None, recorded: dict | Non
         rows.append(row)
     frame = pd.DataFrame(rows)
     # Condition columns only when some capacitor has them.
-    return frame.drop(columns=[column for column in (conditions.AMBIENT_COLUMN, conditions.RATED_TEMP_COLUMN,
-                                                     "Voltage / Rated", "Ripple / Rated")
-                               if frame[column].isna().all()])
+    return frame.drop(columns=[column for column in conditions.SUMMARY_COLUMNS if frame[column].isna().all()])
 
 
 # Mid-tone status colours that read on both the light and the dark theme.
@@ -1361,7 +1353,7 @@ def _device_conditions(devices) -> dict:
 def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, limits: dict | None = None
                       ) -> tuple[list[tuple[str, str, str | None]], list[tuple[str, str]]]:
     """Operating-condition boxes for the selected capacitor, filled with its latest recorded values (what it runs at),
-    and its datasheet ratings from the file, which cannot be changed."""
+    (the datasheet ratings are in the fleet table)."""
     stored = st.session_state.setdefault(CONDITIONS_STATE, {})
     widget = lambda column: f"caplife_six_condition_{device}_{column}"
 
@@ -1387,8 +1379,8 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
                      "with every reading and assumes the latest ones continue. Change a value to see how remaining "
                      "life, end of life, overall health and the parameter forecasts would be had the capacitor always "
                      "run at those conditions: its whole life scales by the aging law, so with conditions that age it "
-                     "twice as fast its predicted end-of-life age halves. The ratings come from the datasheet and "
-                     "cannot be changed. Temperature "
+                     "twice as fast its predicted end-of-life age halves. The datasheet ratings (temperature, voltage, "
+                     "ripple current) are in the fleet table: they come from the file and cannot be changed. Temperature "
                      "is handled in the background: below the rated temperature aging follows the Arrhenius law, "
                      "and above it the capacitor ages a further 2× faster for every 3 °C over (about 1.26× per °C).")
     own = stored.get(device, {})
@@ -1405,9 +1397,6 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
                   AMBIENT_FROM_CORE if column == "Ambient_C" and np.isfinite(recorded.get("Core_C", np.nan)) else
                   "Not recorded in the data."),
             **kwargs)
-    ratings = [f"{RATING_LABELS[column]} = {_rating_text(recorded, column, unit)}"
-               for column, label, unit in conditions.RATING_INPUTS]
-    st.caption("Datasheet ratings: " + " ; ".join(ratings), help=RATINGS_HELP)
     row = st.container(horizontal=True, vertical_alignment="center")
     row.button("Reset to recorded conditions", on_click=reset, key=f"caplife_six_condition_reset_{device}",
                disabled=not own)
@@ -1431,21 +1420,7 @@ def _condition_inputs(device: str, recorded: pd.Series, effective: pd.Series, li
         seen = recorded.get(column, np.nan)
         used = own.get(column, seen)
         boxes.append((f"{label} ({unit})", shown(used), shown(seen) if column in own else None))
-    for column, label, unit in conditions.RATING_INPUTS:
-        boxes.append((f"{label} ({unit})", _rating_text(recorded, column, unit).removesuffix(f" {unit}"), None))
     return boxes, badges
-
-
-RATING_LABELS = {"Rated_Temp_C": "Rated Temperature", "Rated_V": "Rated Voltage",
-                 "Rated_Ripple_A": "Rated Ripple current", "Rated_Life_h": "Rated Lifetime"}
-
-
-def _rating_text(recorded: pd.Series, column: str, unit: str) -> str:
-    """A datasheet rating from the file, for display: 105 °C used for a missing rated temperature."""
-    value = recorded.get(column, np.nan)
-    if np.isfinite(value) and value > 0:
-        return f"{value:,.0f} {unit}" if value >= 1000 else f"{value:,.4g} {unit}"
-    return f"{conditions.RATED_TEMP_C:g} {unit} (assumed)" if column == "Rated_Temp_C" else "not in the file"
 
 
 NO_MODEL = False  # "My trained model" is chosen but none can be used: the page shows no analysis
@@ -1573,8 +1548,20 @@ def render() -> None:
               conditions.RATED_TEMP_COLUMN: st.column_config.NumberColumn(
                   format="%.0f", help="The highest ambient temperature the manufacturer rates the capacitor for, "
                                       "from its datasheet (the file's Rated_Temp_C; 105 °C where not given)."),
-              "Voltage / Rated": st.column_config.NumberColumn(format="%.0f%%"),
-              "Ripple / Rated": st.column_config.NumberColumn(format="%.0f%%"),
+              conditions.VOLTAGE_COLUMN: st.column_config.NumberColumn(
+                  format="%.4g", help="The voltage applied to the capacitor at its latest reading (your changed "
+                                      "value, if any)."),
+              conditions.RATED_VOLTAGE_COLUMN: st.column_config.NumberColumn(
+                  format="%.4g", help="The capacitor's rated voltage, from its datasheet (the file's Rated_V)."),
+              conditions.RIPPLE_COLUMN: st.column_config.NumberColumn(
+                  format="%.4g", help="The ripple current through the capacitor at its latest reading (your changed "
+                                      "value, if any)."),
+              conditions.RATED_RIPPLE_COLUMN: st.column_config.NumberColumn(
+                  format="%.4g", help="The capacitor's rated ripple current, from its datasheet (the file's "
+                                      "Rated_Ripple_A)."),
+              conditions.FREQUENCY_COLUMN: st.column_config.NumberColumn(
+                  format="%.4g", help="The frequency of the ripple current at its latest reading (your changed "
+                                      "value, if any)."),
               "Sudden Failure (%)": st.column_config.NumberColumn(
                   format="%.0f", help="The chance that a sudden failure (open circuit, short, vent), rather than "
                                       "a parameter reaching its limit, ends the capacitor's life.")}

@@ -18,7 +18,7 @@ from caplife.six_sim import (CONDITION_COLUMNS, HEATING_KEY, RATED_TEMP_C,
 PLANNED_INPUTS = (
     ("Ambient_C", "Ambient temperature", "°C", 1.0),
     ("Voltage_V", "Applied voltage", "V", 1.0),
-    ("Ripple_A", "Ripple current", "A", 0.05),
+    ("Ripple_A", "Applied ripple", "A", 0.05),
     ("Ripple_Hz", "Operating frequency", "Hz", 100.0),
 )
 PLANNED_ROW = 2  # boxes per row on the page: two rows of two
@@ -368,20 +368,28 @@ def stress_notes(values: pd.Series, limits: dict | None = None) -> list[tuple[st
 
 AMBIENT_COLUMN = "Ambient Temperature (°C)"
 RATED_TEMP_COLUMN = "Rated Temperature (°C)"
+VOLTAGE_COLUMN, RATED_VOLTAGE_COLUMN = "Applied Voltage (V)", "Rated Voltage (V)"
+RIPPLE_COLUMN, RATED_RIPPLE_COLUMN = "Applied Ripple (A)", "Rated Ripple (A)"
+FREQUENCY_COLUMN = "Operating Frequency (Hz)"
+# The fleet table's condition columns, in order: each applied value beside its rating.
+SUMMARY_COLUMNS = (AMBIENT_COLUMN, RATED_TEMP_COLUMN, VOLTAGE_COLUMN, RATED_VOLTAGE_COLUMN, RIPPLE_COLUMN,
+                   RATED_RIPPLE_COLUMN, FREQUENCY_COLUMN)
 
 
 def summary_columns(readings: pd.DataFrame, limits: dict | None = None) -> dict:
     """For the fleet table, at the latest reading: the ambient temperature (the air around the capacitor; estimated
-    from the core temperature where only that was recorded), the rated temperature (105 °C where not given), and
-    voltage and ripple as % of rated."""
-    derived = condition_values(readings).iloc[-1] if len(readings) else pd.Series(dtype=float)
+    from the core temperature where only that was recorded) and the rated temperature (105 °C where not given), then
+    the applied voltage and ripple current, each beside its rating, and the operating frequency. With changed
+    conditions, ``readings`` carry them, so the applied values are the changed ones."""
     values = latest(readings) if len(readings) else pd.Series(dtype=float)
     ambient = ambient_estimate(values, limits)[0] if len(readings) else np.nan
+    value = lambda column: float(values.get(column, np.nan))
     return {AMBIENT_COLUMN: ambient,
             RATED_TEMP_COLUMN: (rated_temperature(values)
-                                if np.isfinite(ambient) or np.isfinite(values.get("Rated_Temp_C", np.nan)) else np.nan),
-            "Voltage / Rated": 100 * derived.get("voltage_ratio", np.nan),
-            "Ripple / Rated": 100 * derived.get("ripple_ratio", np.nan)}
+                                if np.isfinite(ambient) or np.isfinite(value("Rated_Temp_C")) else np.nan),
+            VOLTAGE_COLUMN: value("Voltage_V"), RATED_VOLTAGE_COLUMN: value("Rated_V"),
+            RIPPLE_COLUMN: value("Ripple_A"), RATED_RIPPLE_COLUMN: value("Rated_Ripple_A"),
+            FREQUENCY_COLUMN: value("Ripple_Hz")}
 
 
 def describe(values: pd.Series) -> str:
@@ -397,5 +405,6 @@ def describe(values: pd.Series) -> str:
 
 
 __all__ = ["AMBIENT_COLUMN", "CONDITION_LABELS", "PLANNED_INPUTS", "RATED_TEMP_COLUMN", "RATING_INPUTS",
+           "SUMMARY_COLUMNS",
            "aging_rule_factor", "as_if_always", "describe", "equivalent_ages", "latest", "planned_core", "judgements",
            "recorded_columns", "stress_notes", "summary_columns", "with_planned"]

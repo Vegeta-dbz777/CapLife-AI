@@ -24,7 +24,8 @@ def _history(**conditions_by_column):
 def test_headers_for_operating_conditions_are_recognised():
     for header, column in (("Operating frequency (Hz)", "Ripple_Hz"), ("Rated ripple current (A)", "Rated_Ripple_A"),
                            ("Applied voltage (V)", "Voltage_V"), ("Rated voltage", "Rated_V"),
-                           ("Ripple current (A)", "Ripple_A"), ("Core temperature (°C)", "Core_C")):
+                           ("Ripple current (A)", "Ripple_A"), ("Applied ripple (A)", "Ripple_A"),
+                           ("Core temperature (°C)", "Core_C")):
         assert _LOOKUP[_key(header)] == column
 
 
