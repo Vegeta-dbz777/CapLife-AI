@@ -48,6 +48,7 @@ import json
 import math
 import os
 import sys
+import zlib
 from itertools import combinations
 from pathlib import Path
 
@@ -61,6 +62,8 @@ from caplife.six_sim import (ATMOSPHERE_KPA, DEFAULT_RIPPLE_HEATING_K, EOL_LIMIT
                              SIMULATED_RIPPLE_HEATING_K, ripple_heating, simulate_fleet)
 
 WINDOW = 8
+# Examples drawn from one capacitor at most (None: one at every reading from the third).
+EXAMPLES_PER_CAPACITOR = None
 MIN_READINGS = 3
 QUANTILES = (0.1, 0.5, 0.9)
 INTERVAL_MASS = 0.8
@@ -613,22 +616,32 @@ def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_shar
         ages = reading_hours[MIN_READINGS - 1:]
         remaining = meta["eol_h"] - ages
         (wear_end, wear_reached), (gas_end, gas_reached) = mechanism_ends(hours, truth, limits)
-        parts["x"].append(x)
-        # Half precision: log ages (resolution 0.4% at the oldest), the gas ratio and 0/1 flags need no more, and
-        # the condition variants of every window are the largest training array.
-        parts["varying"].append(varying.astype(np.float16))
-        parts["y"].append(np.log(remaining + RUL_OFFSET_H))
-        parts["y_wear"].append(np.log(remaining_dose(reading_hours, rates, ages, wear_end) + RUL_OFFSET_H))
-        parts["y_gas"].append(np.log(remaining_dose(reading_hours, gas_rates, ages, gas_end) + RUL_OFFSET_H))
-        parts["reached"].append(np.tile([wear_reached, gas_reached], (len(ages), 1)))
-        parts["rate"].append(rates[MIN_READINGS - 1:])
-        parts["gas_rate"].append(gas_rates[MIN_READINGS - 1:])
         when = ages[:, None] + remaining[:, None] * HORIZON_FRACTIONS[None, :]
-        parts["path"].append(_future_fractions(frame, when, hours, truth, limits))
-        # Whether the conditions recorded at the reading hold until end of life: no change still ahead of it (a
-        # change is recorded at the inspection where it happens, so from that reading on it is no longer ahead).
-        parts["steady"].append(~((meta["change_h"] > ages) & (meta["change_h"] < meta["eol_h"])))
-        parts["devices"] += [meta["Cap_ID"]] * len(ages)
+        one = {
+            "x": x,
+            # Half precision: log ages (resolution 0.4% at the oldest), the gas ratio and 0/1 flags need no more,
+            # and the condition variants of every window are the largest training array.
+            "varying": varying.astype(np.float16),
+            "y": np.log(remaining + RUL_OFFSET_H),
+            "y_wear": np.log(remaining_dose(reading_hours, rates, ages, wear_end) + RUL_OFFSET_H),
+            "y_gas": np.log(remaining_dose(reading_hours, gas_rates, ages, gas_end) + RUL_OFFSET_H),
+            "reached": np.tile([wear_reached, gas_reached], (len(ages), 1)),
+            "rate": rates[MIN_READINGS - 1:],
+            "gas_rate": gas_rates[MIN_READINGS - 1:],
+            "path": _future_fractions(frame, when, hours, truth, limits),
+            # Whether the conditions recorded at the reading hold until end of life: no change still ahead of it (a
+            # change is recorded at the inspection where it happens, so from that reading on it is no longer ahead).
+            "steady": ~((meta["change_h"] > ages) & (meta["change_h"] < meta["eol_h"])),
+        }
+        keep = slice(None)
+        if EXAMPLES_PER_CAPACITOR and len(ages) > EXAMPLES_PER_CAPACITOR:
+            # A densely inspected capacitor adds an example at only some of its readings (each still sees the
+            # readings before it), so it does not outweigh the others; drawn from its name, so reproducibly.
+            pick = np.random.default_rng(zlib.crc32(str(meta["Cap_ID"]).encode()))
+            keep = np.sort(pick.choice(len(ages), EXAMPLES_PER_CAPACITOR, replace=False))
+        for key, value in one.items():
+            parts[key].append(value[keep])
+        parts["devices"] += [meta["Cap_ID"]] * len(one["y"][keep])
 
     measurements, meta = simulate_fleet(n, seed, prefix=prefix, vary_limits=vary_limits, on_truth=collect,
                                         near_end_share=near_end_share)
