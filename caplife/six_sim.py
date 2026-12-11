@@ -107,6 +107,9 @@ FARADAY_ML_PER_AS = 0.116  # mL of H2 at 0 °C and 1 atm per ampere-second
 MEASUREMENT_TEMP_K = 298.15
 H2_EFFICIENCY = 0.004  # median fraction of leakage charge that generates H2 (about 1 in 9 capacitors end by gas)
 EXPANSION_NOISE_UM = 0.25  # standard deviation of a precise laser displacement measurement
+# Inspections over a capacitor's life (before jitter), evenly between these, or evenly by ratio.
+INSPECTIONS_PER_LIFE = (12.0, 40.0)
+INSPECTIONS_BY_RATIO = False
 NOISE = {"Capacitance_uF": 0.003, "ESR_ohm": 0.015, "Leakage_uA": 0.03, "H2_Generated_mL_STP": 0.02}
 
 
@@ -352,6 +355,15 @@ def end_of_life_causes(baseline: dict, reading: dict, limits: dict | None = None
     return causes
 
 
+def inspections_per_life(rng: np.random.Generator) -> float:
+    """How many inspections a capacitor gets over its life (before jitter): ``INSPECTIONS_PER_LIFE`` (low, high),
+    drawn evenly by ratio when ``INSPECTIONS_BY_RATIO``, else evenly."""
+    low, high = INSPECTIONS_PER_LIFE
+    if INSPECTIONS_BY_RATIO:
+        return float(np.exp(rng.uniform(np.log(low), np.log(high))))
+    return float(rng.uniform(low, high))
+
+
 def simulate_device(rng: np.random.Generator, cap_id: str, fine_step_h: float = 5.0,
                     limits: dict | None = None, keep_truth: bool = False, near_end_share: float = 0.0):
     """Noisy inspections until end of life, and the true (noise-free) end-of-life age and cause.
@@ -378,7 +390,7 @@ def simulate_device(rng: np.random.Generator, cap_id: str, fine_step_h: float = 
     causes = end_of_life_causes(base, {k: v[eol_index] for k, v in truth.items()}, limits)
 
     # Inspections at a device-specific interval with jitter, stopping before end of life.
-    interval = eol_h / rng.uniform(12, 40)
+    interval = eol_h / inspections_per_life(rng)
     times = [0.0]
     while True:
         step = interval * rng.uniform(0.7, 1.3)
