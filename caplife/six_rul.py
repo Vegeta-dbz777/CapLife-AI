@@ -76,6 +76,8 @@ EXAMPLES_PER_CAPACITOR = None
 # outweigh the rest.
 TRAINING_INSPECTIONS_PER_LIFE = (12.0, 400.0)
 TRAINING_EXAMPLES_PER_CAPACITOR = 32
+# Training examples masked together (hidden indicators and conditions) within an epoch.
+TRAINING_CHUNK = 65536
 MIN_READINGS = 3
 QUANTILES = (0.1, 0.5, 0.9)
 INTERVAL_MASS = 0.8
@@ -847,7 +849,8 @@ def rescale_time(x: np.ndarray, targets: np.ndarray, key: str, conditions: np.nd
 
 
 def _training_batch(data: dict, key: str, batch: np.ndarray, keep: np.ndarray, conditions: np.ndarray, rng):
-    """Network inputs and targets of these training examples, with their hidden indicators and conditions."""
+    """Network inputs and targets of these training examples (row numbers ``batch``), with their hidden indicators
+    and conditions."""
     part = {name: data[name][batch] for name in ("x", "varying", "y", "y_wear", "y_gas", "reached", "path")}
     x, t = rescale_time(hide_indicators(part["x"], keep[batch], conditions[batch], part["varying"]),
                         _targets(part, key, conditions[batch]).copy(), key, conditions[batch], rng)
@@ -869,14 +872,17 @@ def _fit(net: nn.Module, loss_fn, train_data: dict, val: dict, key: str, rng, ep
         net.train()
         keep = _random_masks(rng, len(x_train))  # new hidden indicators and conditions every epoch
         conditions = _random_condition_masks(rng, len(x_train))
-        for batch in np.array_split(rng.permutation(len(x_train)), max(1, math.ceil(len(x_train) / 512))):
-            # Masked a batch at a time: a masked copy of the whole training set would double its memory.
-            batch = np.sort(batch)
-            x_b, t_b = _training_batch(train_data, key, batch, keep, conditions, rng)
-            optimizer.zero_grad()
-            loss = loss_fn(net(x_b), t_b, torch.from_numpy(keep[batch]))
-            loss.backward()
-            optimizer.step()
+        for chunk in np.array_split(rng.permutation(len(x_train)), max(1, math.ceil(len(x_train) / TRAINING_CHUNK))):
+            # Masked a chunk at a time: a masked copy of the whole training set would double its memory, and
+            # masking each batch on its own is about 3x slower. Batches are drawn in the shuffled order.
+            chunk = np.sort(chunk)
+            x_c, t_c = _training_batch(train_data, key, chunk, keep, conditions, rng)
+            k_c = torch.from_numpy(keep[chunk])
+            for batch in torch.from_numpy(rng.permutation(len(chunk))).split(512):
+                optimizer.zero_grad()
+                loss = loss_fn(net(x_c[batch]), t_c[batch], k_c[batch])
+                loss.backward()
+                optimizer.step()
         net.eval()
         with torch.no_grad():
             val_loss = float(loss_fn(net(x_v), t_v, k_v))
