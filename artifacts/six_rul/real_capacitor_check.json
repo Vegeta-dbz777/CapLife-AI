@@ -1,5 +1,5 @@
 {
-  "model_fingerprint": "b8b773f37ca63a64",
+  "model_fingerprint": "413460c2b797ba9a",
   "studies": [
     {
       "study": "NASA EOS-2",
@@ -14,9 +14,9 @@
       "crossed": 6,
       "predictions": 42,
       "median_true_rul_h": 46.828049690683045,
-      "median_predicted_rul_h": 216.96326446533203,
-      "median_absolute_error_h": 188.6934171727113,
-      "median_relative_error": 4.874066565236853,
+      "median_predicted_rul_h": 219.896469116211,
+      "median_absolute_error_h": 193.99065178508795,
+      "median_relative_error": 5.370868101559303,
       "trend_median_relative_error": 1.6425728883750104,
       "interval_coverage": 0.0,
       "share_failed_before_range": 1.0,
@@ -35,13 +35,13 @@
       "crossed": 8,
       "predictions": 89,
       "median_true_rul_h": 117.60000000000014,
-      "median_predicted_rul_h": 85.86544036865232,
-      "median_absolute_error_h": 30.679703521728968,
-      "median_relative_error": 0.2882462141578771,
+      "median_predicted_rul_h": 94.77344512939452,
+      "median_absolute_error_h": 29.524822293795125,
+      "median_relative_error": 0.31666206050673446,
       "trend_median_relative_error": 0.3858858858858885,
-      "interval_coverage": 0.6741573033707865,
+      "interval_coverage": 0.797752808988764,
       "share_failed_before_range": 0.12359550561797752,
-      "share_failed_after_range": 0.20224719101123595
+      "share_failed_after_range": 0.07865168539325842
     },
     {
       "study": "NASA ES14",
@@ -57,13 +57,13 @@
       "crossed": 7,
       "predictions": 277,
       "median_true_rul_h": 898.6225186959912,
-      "median_predicted_rul_h": 241.93716430664062,
-      "median_absolute_error_h": 663.7059957162548,
-      "median_relative_error": 0.8449531621276449,
+      "median_predicted_rul_h": 876.4443969726559,
+      "median_absolute_error_h": 569.0863360131921,
+      "median_relative_error": 0.5991795390042243,
       "trend_median_relative_error": 0.9669785579318917,
-      "interval_coverage": 0.1299638989169675,
-      "share_failed_before_range": 0.1263537906137184,
-      "share_failed_after_range": 0.7436823104693141
+      "interval_coverage": 0.51985559566787,
+      "share_failed_before_range": 0.2563176895306859,
+      "share_failed_after_range": 0.22382671480144403
     }
   ]
 }
