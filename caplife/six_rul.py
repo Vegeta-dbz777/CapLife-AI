@@ -1,6 +1,7 @@
 """Six-indicator neural RUL and parameter-trend models trained on simulated capacitors.
 
-A GRU reads up to the last ``WINDOW`` readings of one capacitor. Each indicator
+A GRU reads ``WINDOW`` readings of one capacitor: the latest ones and some spread over its earlier history. Each
+indicator
 is expressed as the fraction of its end-of-life limit already used, so the
 network sees how quickly health is being consumed, and carries a flag saying
 whether it was measured at all and the limit it is measured against.
@@ -57,13 +58,24 @@ import pandas as pd
 import torch
 from torch import nn
 
-from caplife import arrhenius
+from caplife import arrhenius, six_sim
 from caplife.six_sim import (ATMOSPHERE_KPA, DEFAULT_RIPPLE_HEATING_K, EOL_LIMITS, HEATING_KEY, LIMIT_RANGES, SIGNALS,
                              SIMULATED_RIPPLE_HEATING_K, ripple_heating, simulate_fleet)
 
-WINDOW = 8
+# The network sees WINDOW readings: the latest RECENT_READINGS and the rest spread evenly over the earlier history
+# (None: the latest WINDOW). With only the latest 8, a capacitor inspected monthly over a 50,000 h life showed the
+# network its last 12% of life; small trials with 12-400 inspections per life put the 80% range of a densely
+# inspected capacitor about 45% narrower (high / low 1.37 instead of 2.36) at the same coverage, with no change at
+# 12-40. A model's metadata says which it was trained with (``configure_window``).
+WINDOW = 16
+RECENT_READINGS = 8
 # Examples drawn from one capacitor at most (None: one at every reading from the third).
 EXAMPLES_PER_CAPACITOR = None
+# The training fleets: inspections per life evenly by ratio from 12 (a yearly check of a short-lived part) to 400 (a
+# weekly check of a long-lived one), at most 32 examples from any one capacitor so the densely inspected do not
+# outweigh the rest.
+TRAINING_INSPECTIONS_PER_LIFE = (12.0, 400.0)
+TRAINING_EXAMPLES_PER_CAPACITOR = 32
 MIN_READINGS = 3
 QUANTILES = (0.1, 0.5, 0.9)
 INTERVAL_MASS = 0.8
@@ -395,11 +407,31 @@ def conditions_outside_training(values: pd.Series) -> list[str]:
             if np.isfinite(values.get(name, np.nan)) and not low * 0.98 <= values[name] <= high * 1.02]
 
 
+def configure_window(metadata: dict) -> None:
+    """Use the window a model was trained with: its metadata's ``window`` and ``recent_readings`` (models saved
+    before the spread window: the latest 8)."""
+    global WINDOW, RECENT_READINGS
+    WINDOW = int(metadata.get("window", 8))
+    RECENT_READINGS = metadata.get("recent_readings")
+
+
+def window_rows(end: int) -> np.ndarray:
+    """Which readings (row numbers) the network sees for the prediction at reading ``end``: the latest
+    ``RECENT_READINGS`` and the rest of the ``WINDOW`` spread evenly over the earlier history, or the latest
+    ``WINDOW`` when there are no more than that (or no ``RECENT_READINGS``)."""
+    if RECENT_READINGS is None or end + 1 <= WINDOW:
+        return np.arange(max(0, end - WINDOW + 1), end + 1)
+    recent = RECENT_READINGS
+    early = np.unique(np.linspace(0, end - recent, WINDOW - recent).round().astype(int))
+    return np.concatenate([early, np.arange(end - recent + 1, end + 1)])
+
+
 def _windows(steps: np.ndarray, newest: np.ndarray | None = None) -> np.ndarray:
-    """The last ``WINDOW`` rows up to each reading from the third, padded at the start."""
+    """The ``WINDOW`` rows the network sees up to each reading from the third (``window_rows``), padded at the
+    start."""
     windows = []
     for end in range(MIN_READINGS - 1, len(steps)):
-        window = steps[max(0, end - WINDOW + 1):end + 1].copy()
+        window = steps[window_rows(end)].copy()
         if newest is not None:
             window[-1, USED] = newest[end]
         if len(window) < WINDOW:
@@ -797,6 +829,14 @@ def rescale_time(x: np.ndarray, targets: np.ndarray, key: str, conditions: np.nd
     return x, targets
 
 
+def _training_batch(data: dict, key: str, batch: np.ndarray, keep: np.ndarray, conditions: np.ndarray, rng):
+    """Network inputs and targets of these training examples, with their hidden indicators and conditions."""
+    part = {name: data[name][batch] for name in ("x", "varying", "y", "y_wear", "y_gas", "reached", "path")}
+    x, t = rescale_time(hide_indicators(part["x"], keep[batch], conditions[batch], part["varying"]),
+                        _targets(part, key, conditions[batch]).copy(), key, conditions[batch], rng)
+    return torch.from_numpy(x), torch.from_numpy(t)
+
+
 def _fit(net: nn.Module, loss_fn, train_data: dict, val: dict, key: str, rng, epochs: int):
     """Adam with plateau learning-rate decay and early stopping on a fixed validation mix."""
     keep_val = _random_masks(rng, len(val["x"]))
@@ -812,13 +852,12 @@ def _fit(net: nn.Module, loss_fn, train_data: dict, val: dict, key: str, rng, ep
         net.train()
         keep = _random_masks(rng, len(x_train))  # new hidden indicators and conditions every epoch
         conditions = _random_condition_masks(rng, len(x_train))
-        x_t, t_t = rescale_time(hide_indicators(x_train, keep, conditions, train_data["varying"]),
-                                _targets(train_data, key, conditions).copy(), key, conditions, rng)
-        x_t, t_t = torch.from_numpy(x_t), torch.from_numpy(t_t)
-        k_t = torch.from_numpy(keep)
-        for batch in torch.from_numpy(rng.permutation(len(x_t))).split(512):
+        for batch in np.array_split(rng.permutation(len(x_train)), max(1, math.ceil(len(x_train) / 512))):
+            # Masked a batch at a time: a masked copy of the whole training set would double its memory.
+            batch = np.sort(batch)
+            x_b, t_b = _training_batch(train_data, key, batch, keep, conditions, rng)
             optimizer.zero_grad()
-            loss = loss_fn(net(x_t[batch]), t_t[batch], k_t[batch])
+            loss = loss_fn(net(x_b), t_b, torch.from_numpy(keep[batch]))
             loss.backward()
             optimizer.step()
         net.eval()
@@ -915,11 +954,32 @@ def _stage_pad(x: np.ndarray, far, mid, near) -> np.ndarray:
     return np.where(nearest >= NEAR_LIMIT, near, np.where(nearest >= MID_LIMIT, mid, far))
 
 
+def _training_fleets(names) -> dict:
+    """The simulated fleets with these names (SPLITS), inspected ``TRAINING_INSPECTIONS_PER_LIFE`` times per life;
+    the training and validation fleets give at most ``TRAINING_EXAMPLES_PER_CAPACITOR`` examples per capacitor."""
+    global EXAMPLES_PER_CAPACITOR
+    saved = six_sim.INSPECTIONS_PER_LIFE, six_sim.INSPECTIONS_BY_RATIO, EXAMPLES_PER_CAPACITOR
+    six_sim.INSPECTIONS_PER_LIFE, six_sim.INSPECTIONS_BY_RATIO = TRAINING_INSPECTIONS_PER_LIFE, True
+    out = {}
+    try:
+        for name, (n, fleet_seed, vary, near) in SPLITS.items():
+            if name in names:
+                # Calibration and test capacitors give an example at every reading, as the app predicts at each.
+                EXAMPLES_PER_CAPACITOR = TRAINING_EXAMPLES_PER_CAPACITOR if name in ("train", "validation") else None
+                out[name] = _fleet_data(n, fleet_seed, name[:3].upper() + ("C" if name == "test_custom" else ""),
+                                        vary, near)
+                if name == "train":
+                    del out[name]["measurements"]  # the readings themselves (a gigabyte at this size) are not needed
+                    _release_memory()
+        return out
+    finally:
+        six_sim.INSPECTIONS_PER_LIFE, six_sim.INSPECTIONS_BY_RATIO, EXAMPLES_PER_CAPACITOR = saved
+
+
 def train(output: Path, seed: int = 7, epochs: int = 80, hidden: int = HIDDEN) -> dict:
     torch.manual_seed(seed)
     torch.set_num_threads(min(4, torch.get_num_threads()))
-    data = {name: _fleet_data(n, fleet_seed, name[:3].upper() + ("C" if name == "test_custom" else ""), vary, near)
-            for name, (n, fleet_seed, vary, near) in SPLITS.items()}
+    data = _training_fleets(SPLITS)
     train_data, val = data["train"], data["validation"]
     rng = np.random.default_rng(seed)
 
@@ -962,8 +1022,8 @@ def recalibrate(output: Path, seed: int = 7) -> dict:
     path_net.load_state_dict(torch.load(output / "trajectory.pt", map_location="cpu", weights_only=True))
     net.eval()
     path_net.eval()
-    data = {name: _fleet_data(n, fleet_seed, name[:3].upper() + ("C" if name == "test_custom" else ""), vary, near)
-            for name, (n, fleet_seed, vary, near) in SPLITS.items() if name not in ("train", "validation")}
+    configure_window(old)
+    data = _training_fleets([name for name in SPLITS if name not in ("train", "validation")])
     keys = ("hidden", "model", "trajectory_model", "training_seed", "best_epoch", "validation_pinball",
             "trajectory_best_epoch", "trajectory_validation_pinball", "limit_used_training_range")
     metadata = calibrate_and_test(net, path_net, data, np.random.default_rng(seed), {key: old[key] for key in keys},
@@ -1078,7 +1138,9 @@ def calibrate_and_test(net: nn.Module, path_net: nn.Module, data: dict, rng: np.
                                                    "clock": "the same Arrhenius x V/Vr x 4,000 h / rated life"}}},
         "trajectory_model": training["trajectory_model"],
         "training_data": "Simulated capacitors from caplife.six_sim; not real measurements",
-        "signals": list(SIGNALS), "step_features": list(STEP_FEATURES), "window": WINDOW,
+        "signals": list(SIGNALS), "step_features": list(STEP_FEATURES), "window": WINDOW, "recent_readings": RECENT_READINGS,
+        "training_inspections_per_life": list(TRAINING_INSPECTIONS_PER_LIFE),
+        "training_examples_per_capacitor": TRAINING_EXAMPLES_PER_CAPACITOR,
         "min_readings": MIN_READINGS, "rul_offset_h": RUL_OFFSET_H, "horizon_points": HORIZON_POINTS,
         "eol_limits": EOL_LIMITS, "limit_ranges": LIMIT_RANGES, "interval_mass": INTERVAL_MASS,
         "conformal_adjustment_log": adjustments[full],
@@ -1121,6 +1183,7 @@ class SixRULModel:
 
     def __init__(self, artifact_dir: Path):
         self.metadata = json.loads((artifact_dir / "metadata.json").read_text(encoding="utf-8"))
+        configure_window(self.metadata)
         hidden = self.metadata.get("hidden", HIDDEN)
         self.net = SixRULNet(hidden)
         self.net.load_state_dict(torch.load(artifact_dir / "model.pt", map_location="cpu", weights_only=True))
