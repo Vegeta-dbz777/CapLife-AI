@@ -1256,6 +1256,7 @@ class SixRULModel:
     def real_quantiles(self, readings: pd.DataFrame, measured, limits) -> np.ndarray:
         """Percentiles of log(remaining real hours + offset) at every reading from the third, before calibration:
         each mechanism's remaining clock time over its Arrhenius clock rate at that reading, whichever is first."""
+        configure_window(self.metadata)  # another loaded model may have set a different window
         q = _predict(self.net, sequences(readings, measured, limits))
         return combine_real(q, *current_rates(readings, limits))
 
@@ -1343,6 +1344,7 @@ class SixRULModel:
         readings, measured = self._prepare(readings, measured)
         if len(readings) < MIN_READINGS:
             raise ValueError(f"A forecast needs at least {MIN_READINGS} readings.")
+        configure_window(self.metadata)
         x = sequences(readings, measured, limits)[-1:]
         path = _predict(self.path_net, x)[0]  # (points, indicators, quantiles) in fractions of limits
         path[..., 0] -= self.path_adjust
