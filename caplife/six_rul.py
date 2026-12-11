@@ -759,9 +759,15 @@ def _path_pinball(prediction: torch.Tensor, target: torch.Tensor, keep: torch.Te
     return (loss * weight).sum() / weight.sum()
 
 
+PREDICT_CHUNK = 32768  # rows per pass: a dense test fleet in one pass needs more memory than the machine has
+
+
 def _predict(net: nn.Module, x: np.ndarray) -> np.ndarray:
     with torch.no_grad():
-        return net(torch.from_numpy(x)).numpy()
+        if len(x) <= PREDICT_CHUNK:
+            return net(torch.from_numpy(x)).numpy()
+        return np.concatenate([net(torch.from_numpy(x[start:start + PREDICT_CHUNK])).numpy()
+                               for start in range(0, len(x), PREDICT_CHUNK)])
 
 
 def _limits_by_device(meta: pd.DataFrame) -> dict:
