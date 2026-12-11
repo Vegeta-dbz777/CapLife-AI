@@ -627,7 +627,8 @@ def mechanism_ends(hours: np.ndarray, truth: dict, limits: dict) -> tuple[tuple[
     return ends[0], ends[1]
 
 
-def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_share: float = 0.0) -> dict:
+def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_share: float = 0.0,
+                keep_readings: bool = True) -> dict:
     """Simulated capacitors with network inputs and targets.
 
     ``x`` uses every condition group, ``varying`` holds the condition-dependent columns of every variant;
@@ -671,16 +672,32 @@ def _fleet_data(n: int, seed: int, prefix: str, vary_limits: bool, near_end_shar
             # readings before it), so it does not outweigh the others; drawn from its name, so reproducibly.
             pick = np.random.default_rng(zlib.crc32(str(meta["Cap_ID"]).encode()))
             keep = np.sort(pick.choice(len(ages), EXAMPLES_PER_CAPACITOR, replace=False))
-        for key, value in one.items():
-            parts[key].append(value[keep])
-        parts["devices"] += [meta["Cap_ID"]] * len(one["y"][keep])
+        count = len(one["y"][keep])
+        if EXAMPLES_PER_CAPACITOR:
+            # At most EXAMPLES_PER_CAPACITOR rows per capacitor, so each array is allocated once for the whole fleet
+            # and filled in place: per-capacitor pieces joined at the end would need twice the memory.
+            for key, value in one.items():
+                if key not in filled:
+                    dtype = np.float32 if key in floats else value.dtype
+                    filled[key] = np.empty((n * EXAMPLES_PER_CAPACITOR, *value.shape[1:]), dtype=dtype)
+                filled[key][rows[0]:rows[0] + count] = value[keep]
+            rows[0] += count
+        else:
+            for key, value in one.items():
+                parts[key].append(value[keep])
+        parts["devices"] += [meta["Cap_ID"]] * count
 
+    floats = ("x", "y", "y_wear", "y_gas", "path")
+    filled, rows = {}, [0]
     measurements, meta = simulate_fleet(n, seed, prefix=prefix, vary_limits=vary_limits, on_truth=collect,
-                                        near_end_share=near_end_share)
+                                        near_end_share=near_end_share, keep_readings=keep_readings)
+    out = {"measurements": measurements, "meta": meta, "devices": np.asarray(parts.pop("devices"))}
+    if EXAMPLES_PER_CAPACITOR:
+        for key, values in filled.items():
+            out[key] = values[:rows[0]]
+        return out
     # One array at a time, each list freed as soon as it is joined, so the large ones (the condition variants of
     # every window) never exist in more than two copies.
-    out = {"measurements": measurements, "meta": meta, "devices": np.asarray(parts.pop("devices"))}
-    floats = ("x", "y", "y_wear", "y_gas", "path")
     for key in ("varying", "x", "y", "y_wear", "y_gas", "reached", "rate", "gas_rate", "path", "steady"):
         pieces = parts.pop(key)
         out[key] = np.concatenate([piece.astype(np.float32, copy=False) for piece in pieces]
@@ -966,11 +983,9 @@ def _training_fleets(names) -> dict:
             if name in names:
                 # Calibration and test capacitors give an example at every reading, as the app predicts at each.
                 EXAMPLES_PER_CAPACITOR = TRAINING_EXAMPLES_PER_CAPACITOR if name in ("train", "validation") else None
+                # The training fleet's readings themselves (a gigabyte at this size) are not needed.
                 out[name] = _fleet_data(n, fleet_seed, name[:3].upper() + ("C" if name == "test_custom" else ""),
-                                        vary, near)
-                if name == "train":
-                    del out[name]["measurements"]  # the readings themselves (a gigabyte at this size) are not needed
-                    _release_memory()
+                                        vary, near, keep_readings=name != "train")
         return out
     finally:
         six_sim.INSPECTIONS_PER_LIFE, six_sim.INSPECTIONS_BY_RATIO, EXAMPLES_PER_CAPACITOR = saved

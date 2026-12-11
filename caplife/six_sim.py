@@ -445,11 +445,13 @@ def simulate_device(rng: np.random.Generator, cap_id: str, fine_step_h: float = 
 
 
 def simulate_fleet(n_devices: int, seed: int, prefix: str = "SIM", vary_limits: bool = False,
-                   on_truth=None, near_end_share: float = 0.0) -> tuple[pd.DataFrame, pd.DataFrame]:
+                   on_truth=None, near_end_share: float = 0.0,
+                   keep_readings: bool = True) -> tuple[pd.DataFrame, pd.DataFrame]:
     """A fleet of simulated capacitors with the default limits, or random ones with ``vary_limits``.
 
     ``on_truth(frame, meta, hours, truth)`` is called for each capacitor with its noise-free
-    trajectory, which is not kept (it can be large).
+    trajectory, which is not kept (it can be large). Without ``keep_readings`` the readings are passed to
+    ``on_truth`` only, and an empty table is returned in their place.
     """
     rng = np.random.default_rng(seed)
     limit_rng = np.random.default_rng(seed + 10_000)
@@ -460,6 +462,8 @@ def simulate_fleet(n_devices: int, seed: int, prefix: str = "SIM", vary_limits: 
                                                       near_end_share=near_end_share)
         if on_truth is not None:
             on_truth(frame, meta, hours, truth)
-        frames.append(frame)
+        if keep_readings:
+            frames.append(frame)
         metas.append(meta)
-    return pd.concat(frames, ignore_index=True), pd.DataFrame(metas)
+    readings = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["Cap_ID", "Hours", *SIGNALS])
+    return readings, pd.DataFrame(metas)
