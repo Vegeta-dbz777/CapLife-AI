@@ -429,29 +429,49 @@ class TrainedModel(SixRULModel):
 
     def combined(self, readings: pd.DataFrame, measured, limits) -> tuple[np.ndarray, np.ndarray]:
         """Percentiles of whichever comes first, and the chance it is sudden, at every reading from the third."""
-        q = self.raw_quantiles(readings, measured, limits)
+        return self.with_sudden(readings)(self.raw_quantiles(readings, measured, limits))
+
+    def with_sudden(self, readings: pd.DataFrame):
+        """A function from wear-out percentiles (n, 3) at every reading from the third to the percentiles of
+        whichever comes first and the chance it is sudden (the sudden-failure model is read once)."""
         if self.sudden is None:
-            return q, np.zeros(len(q))
+            return lambda q: (q, np.zeros(len(q)))
         found = self.sudden.features(readings)
         hours = readings["Hours"].to_numpy(dtype=float)[MIN_READINGS - 1:]
-        out, chance = q.copy(), np.zeros(len(q))
+        sudden = {}
         for index, age in enumerate(hours):
             if age in found:
                 location, scale = self.sudden.location_scale(found[age][None, :])
-                out[index], chance[index] = combine(q[index], (float(location[0]), scale))
-        return out, chance
+                sudden[index] = (float(location[0]), scale)
+
+        def apply(q):
+            out, chance = q.copy(), np.zeros(len(q))
+            for index, value in sudden.items():
+                out[index], chance[index] = combine(q[index], value)
+            return out, chance
+        return apply
 
     def assess(self, readings: pd.DataFrame, measured=None, limits=None, cap: bool = True) -> pd.DataFrame:
         table = super().assess(readings, measured, limits, cap)
         if self.sudden is None or len(readings) < MIN_READINGS:
             return table
         readings, measured = self._prepare(readings, measured)
-        q, chance = self.combined(readings, measured, limits)
         key = six_rul.subset_key(measured)
-        pad = np.where(self.late(readings, measured, limits), self.near_adjustments[key], self.adjustments[key])
+
+        sudden = self.with_sudden(readings)
+
+        def finish(q, nearest):  # several limit settings, each the readings from the third
+            q = np.concatenate([sudden(block)[0] for block in q.reshape(-1, len(readings) - MIN_READINGS + 1, 3)])
+            pad = np.where(nearest >= self.near_limit, self.near_adjustments[key], self.adjustments[key])
+            return np.column_stack(six_rul.padded_hours(q, pad))
+
+        # As for the built-in model: a looser limit never shortens the remaining life, nor a tighter one
+        # lengthens it.
+        padded = self.limit_hours(readings, measured, limits, finish)
+        chance = self.combined(readings, measured, limits)[1]
         rows = table.index[MIN_READINGS - 1:]
         live = ~table.loc[rows, "End_of_life_reached"].to_numpy(dtype=bool)
-        capped = six_rul.padded_hours(q[live], pad[live])
+        capped = padded[live, 0], padded[live, 1], padded[live, 2]
         if cap:
             capped = six_rul.cap_at_life_limit(table.loc[rows[live], "Hours"].to_numpy(dtype=float), *capped)
         for column, value in zip(("RUL_low_h", "RUL_median_h", "RUL_high_h"), capped):

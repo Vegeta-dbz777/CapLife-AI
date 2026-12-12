@@ -78,7 +78,7 @@ def test_monitor_example_shows_fleet_and_capacitor_detail():
     assert labels[-5:] == ["Probable RUL", "80% Range Of RUL", "Probable Failure Age", "80% Range of Failure Age",
                            "Overall Remaining Health"]  # the page's last cards: below the remaining-life chart
     age = lambda value: [float(part.rstrip("k")) * (1000 if part.endswith("k") else 1)
-                         for part in value.removesuffix(" h").split("–")]
+                         for part in value.removesuffix("\u00a0h").split("–")]
     low, high = age(metric(app, "80% Range of Failure Age"))
     middle = float(metric(app, "Probable Failure Age").split()[0].replace(",", ""))
     assert low <= middle <= high
@@ -666,3 +666,14 @@ def test_the_page_is_kept_in_the_web_address():
     assert app.query_params["workspace"] == ["monitor"] or app.query_params["workspace"] == "monitor"
     app.sidebar.button(key="caplife_brand_home").click().run()
     assert "workspace" not in app.query_params
+
+
+def test_life_ranges_keep_a_tenth_of_a_thousand_hours_and_their_unit_with_the_number():
+    from caplife.six_rul_page import _compact, _compact_range
+    assert _compact(480) == "480" and _compact(6_640) == "6.6k" and _compact(61_420) == "61.4k"
+    assert _compact(123_400) == "123k"
+    # whole thousands from 10k up once showed 11,558-12,594 h as "12k-13k"
+    assert _compact_range(11_558, 12_594) == "11.6–12.6k h"
+    assert _compact_range(4_495, 5_753) == "4.5–5.8k h"
+    assert _compact_range(480, 1_210) == "480–1.2k h"
+    assert _compact_range(98_000, 140_000) == "98.0k–140k h"

@@ -994,8 +994,16 @@
 }
 .st-key-caplife_six_life_cards [data-testid="stMetricValue"],
 .st-key-caplife_six_life_cards [data-testid="stMetricValue"] p {
-  font-size: clamp(1.6rem, 14cqi, 2.4rem);
+  font-size: clamp(1.1rem, 12.5cqi, 2.4rem);  /* "11.8–13.1k h" fits a narrow card */
   line-height: 1.15;
+}
+/* In a card narrower still, a range wraps after its dash instead of being cut short. */
+.st-key-caplife_six_life_cards [data-testid="stMetricValue"],
+.st-key-caplife_six_life_cards [data-testid="stMetricValue"] * {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: normal;
 }
 .st-key-caplife_six_life_cards [data-testid="stMetricLabel"] p {
   font-size: .95rem;

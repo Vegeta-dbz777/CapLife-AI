@@ -290,6 +290,33 @@ def test_user_limits_decide_end_of_life_and_health(model):
     assert loose_last["RUL_median_h"] >= default_last["RUL_median_h"]
 
 
+def test_a_looser_limit_never_shortens_and_a_tighter_never_lengthens_remaining_life(model):
+    measurements, _ = example_fleet()
+    readings = measurements.loc[measurements["Cap_ID"].eq("DEMO_02")].reset_index(drop=True)
+    columns = ["RUL_low_h", "RUL_median_h", "RUL_high_h"]
+
+    def hours(limits):
+        hours = model.assess(readings, limits=limits, cap=False)[columns].to_numpy()[MIN_READINGS - 1:]
+        assert not np.isnan(hours).any()
+        return hours
+
+    for key, values in [("capacitance_loss_pct", (12.0, 15.0, 17.5, 20.0, 27.5, 35.0, 40.0)),
+                        ("esr_ratio", (1.3, 1.6, 2.0, 2.7, 3.5)),
+                        ("expansion_um", (25.0, 40.0, 52.0, 70.0, 100.0))]:
+        sweep = [hours({key: value}) for value in values]
+        for tighter, looser in zip(sweep, sweep[1:]):
+            assert (looser >= tighter - 1e-6).all(), key
+    # several limits at once: loosening any one of them, or all of them, never shortens the life
+    both = {"capacitance_loss_pct": 25.0, "esr_ratio": 2.5}
+    base = hours(both)
+    assert (hours({**both, "capacitance_loss_pct": 32.0}) >= base - 1e-6).all()
+    assert (hours({**both, "esr_ratio": 3.2}) >= base - 1e-6).all()
+    assert (hours({"capacitance_loss_pct": 32.0, "esr_ratio": 3.2}) >= base - 1e-6).all()
+    assert (hours({**both, "capacitance_loss_pct": 15.0}) <= base + 1e-6).all()
+    # the default limits give the same answer whether or not they are given
+    assert np.allclose(hours(dict(EOL_LIMITS)), hours(None))
+
+
 def test_limits_outside_the_trained_ranges_are_reported():
     from caplife.six_rul import limits_outside_training
     assert limits_outside_training(None) == []
