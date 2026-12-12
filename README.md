@@ -245,7 +245,9 @@ Capacitors with readings but no outcome row are the ones to forecast.
 The model learns from every reading from a capacitor's third onward (changes
 since the first reading, recent rates and elapsed time), with each capacitor
 counting equally; calibration and testing use one reading per capacitor, chosen
-from its ID and readings, never its outcome. Forecasts are made at each
+from its ID and readings, never its outcome, and never one of its last two
+readings (usually the checks that last found it working and found it failed).
+Forecasts are made at each
 capacitor's latest reading, with a chart of how the forecast developed.
 Where a measured parameter reaching its limit shows what ended a life (wear-out:
 capacitance, ESR or leakage; gas: case expansion, H₂ or pressure), that part of the
@@ -262,6 +264,12 @@ only when the neural network passes every check on the test group:
 - its 80% range contains at least 70% of them;
 - its average miss is no worse than predicting the average lifetime;
 - at most 20% of still-working test capacitors get a range ending before their last check.
+
+Checks only show that a capacitor failed somewhere between two of them, so the
+page gives "Failures inside 80% range" as two figures, for example 44–84%: the
+share whose range covers the whole gap between those checks, and the share
+whose range reaches into it. The true share lies between. The checks above use
+the first, stricter figure.
 
 Forecasts use the tested model and range unchanged, and are withheld for
 capacitors whose early readings lie more than 10% of the training range beyond

@@ -44,6 +44,7 @@ class TrainView:
     tested: pd.DataFrame | None = None              # what the user's data covered
     turns: pd.DataFrame | None = None               # each experiment as the test, when tested in turn
     tested_note: str = ""
+    coverage_note: str = ""                         # how to read "Failures inside 80% range"
     tables: dict = field(default_factory=dict)      # every table in full, for the Excel workbook
 
 
@@ -161,7 +162,8 @@ def pdf_bytes(view: TrainView) -> bytes:
                   Spacer(1, 2), para(view.tested_note, caption)]
 
     # A heading stays on the page of what follows it, and the three-row model table is never split.
-    story += [KeepTogether([Paragraph("2 · Test on capacitors the model never saw", h2), grid(view.model_table)]),
+    story += [KeepTogether([Paragraph("2 · Test on capacitors the model never saw", h2), grid(view.model_table),
+                            *([Spacer(1, 2), para(view.coverage_note, caption)] if view.coverage_note else [])]),
               Spacer(1, 8)]
     if view.turns is not None and len(view.turns):
         story += [KeepTogether([para("**Each experiment as the test**", caption), Spacer(1, 3), grid(view.turns)]),
@@ -213,7 +215,8 @@ def xlsx_bytes(view: TrainView) -> bytes:
     info = [("Data", view.source), ("Generated", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")),
             *view.data_metrics, ("Split", view.split), ("Data used", " · ".join(text for _, text in view.tags)),
             ("Details", view.data_note), ("Verdict", view.verdict.replace("**", "")),
-            *(("Reason", r) for r in view.reasons), ("Checks", view.checks.removeprefix("Checks: ")), *(("Note", w) for w in view.warnings), ("About the test", NOTE)]
+            *(("Reason", r) for r in view.reasons), ("Checks", view.checks.removeprefix("Checks: ")), *(("Note", w) for w in view.warnings), ("About the test", NOTE),
+            *((("Failures inside 80% range", view.coverage_note.split(": ", 1)[-1]),) if view.coverage_note else ())]
     for row, (key, value) in enumerate(info, start=2):
         overview.write(row, 0, key, label)
         overview.write(row, 1, value, wrap)

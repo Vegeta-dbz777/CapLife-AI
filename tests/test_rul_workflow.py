@@ -33,10 +33,10 @@ def test_passing_model_forecasts_only_capacitors_without_outcomes(example, passi
     # Training on the example's capacitors beats both the built-in model and the average lifetime.
     assert models.loc["Your trained model", "Average miss (h)"] < models.loc["Built-in model", "Average miss (h)"]
     assert models.loc["Your trained model", "Average miss (h)"] < models.loc["Average lifetime only", "Average miss (h)"]
-    assert passing["failure_modes"] == {"limit": 24, "running": 7} and passing["model"].sudden is None
-    assert passing["roles"] == {"training": 16, "calibration": 7, "test": 8}
-    # SYN_EXP_C_2 has no documented follow-up after its (outcome-blind) evaluation reading.
-    assert list(passing["audit"]["devices_excluded"]) == ["SYN_EXP_C_2"]
+    assert passing["failure_modes"] == {"limit": 25, "running": 7} and passing["model"].sudden is None
+    assert passing["roles"] == {"training": 16, "calibration": 8, "test": 8}
+    # The (outcome-blind) test reading is never one of the last two, so every capacitor here can be tested.
+    assert passing["audit"]["devices_excluded"] == {}
     forecast = set(passing["forecasts"]["Capacitor"]) | set(passing["forecasts_withheld"])
     assert forecast == set(measurements["Cap_ID"]) - set(outcomes["Cap_ID"])
     table = passing["forecasts"]
@@ -253,3 +253,32 @@ def test_the_progress_bar_moves_while_a_model_trains(example):
     run_rul_workflow(measurements, outcomes, SPLIT_BY_EXPERIMENT, "SYN_EXP_C", "SYN_EXP_B",
                      progress=lambda share, text: seen.append(share))
     assert len(seen) > 10 and seen == sorted(seen) and seen[-1] == 1.0  # every pass over the data, in order
+
+
+def test_a_test_reading_is_never_the_last_check_found_working(example):
+    from caplife.rul_workflow import all_landmarks, check_inputs, signals_for
+    measurements, outcomes = example
+    readings, labels = check_inputs(measurements, outcomes)
+    frame, audit = all_landmarks(readings, labels, signals_for(readings, labels["Cap_ID"]))
+    evaluation = frame.loc[frame["evaluation"]].set_index("device")
+    # SYN_EXP_C_2 (readings every 50 h, last seen working at 900 h, found failed at 950 h) was once dropped as
+    # having "too few readings" because its ID picked the 900 h reading.
+    assert "SYN_EXP_C_2" in evaluation.index and evaluation.loc["SYN_EXP_C_2", "age_h"] < 900
+    assert (evaluation["remaining_lower_h"] > 0).all()
+    assert audit["devices_excluded"] == {}
+
+
+def test_failures_inside_the_range_show_the_surely_and_possibly_inside_shares():
+    from caplife.rul_workflow import coverage_text
+    assert coverage_text(0.438596, 0.842105) == "44–84%"
+    assert coverage_text(0.82, 0.82) == "82%" and coverage_text(1.0, 1.0) == "100%"
+    assert coverage_text(0.75, None) == "75%"  # a model saved before both shares were kept
+    assert coverage_text(None) is None
+
+
+def test_the_model_table_shows_both_shares_and_the_checks_use_the_strict_one(passing):
+    shown = passing["model_table"].set_index("Model")["Failures inside 80% range"]
+    built_in = passing["report"]["models"]["built_in"]
+    low, high = (built_in[f"{kind}_80pct_band_coverage_observed_events"] for kind in ("definite", "possible"))
+    assert shown["Built-in model"] == (f"{low:.0%}" if round(100 * low) == round(100 * high)
+                                       else f"{100 * low:.0f}–{high:.0%}")

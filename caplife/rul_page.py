@@ -25,7 +25,7 @@ from caplife.versioning import code_version
 from caplife.rul_workflow import (
     MAX_CENSOR_CONTRADICTIONS, MIN_CALIBRATION_DEVICES, MIN_TEST_COVERAGE, MIN_TEST_DEVICES,
     MIN_TEST_FAILURES, MIN_TRAINING_DEVICES, SPLIT_BY_DEVICE, SPLIT_BY_EXPERIMENT, SPLIT_ROTATE,
-    TEMPLATE_HELP, check_inputs, measurement_template_csv, outcome_template_csv, read_outcomes,
+    COVERAGE_NOTE, TEMPLATE_HELP, check_inputs, coverage_text, measurement_template_csv, outcome_template_csv, read_outcomes,
     run_rul_workflow,
 )
 
@@ -94,7 +94,8 @@ def _model_info(result: dict, context: dict) -> dict:
     from caplife.real_data import MEASUREMENTS
     from caplife.six_rul import CONDITION_LABELS
     score = lambda name: {"miss_h": result["report"]["models"][name]["mean_distance_to_observed_window_h"],
-                          "inside": result["report"]["models"][name]["definite_80pct_band_coverage_observed_events"]}
+                          "inside": result["report"]["models"][name]["definite_80pct_band_coverage_observed_events"],
+                          "could": result["report"]["models"][name]["possible_80pct_band_coverage_observed_events"]}
     return {
         "trained_on": context["source"], "split": context["split"], "endpoint": result["audit"]["endpoint"],
         "limits": result["limits"], "parameters": list(result["parameters"]),
@@ -428,9 +429,9 @@ def _show_results(result: dict, attempts: int, context: dict) -> None:
         result["model_table"], hide_index=True, width="stretch",
         column_config={
             "Model": st.column_config.TextColumn(pinned=True),
-            "Failures inside 80% range": st.column_config.NumberColumn(format="percent"),
         },
     )
+    st.caption(COVERAGE_NOTE)
     turns = result.get("turns")
     if turns is not None:
         st.markdown("##### Each experiment as the test",
@@ -438,8 +439,7 @@ def _show_results(result: dict, attempts: int, context: dict) -> None:
                          "calibration experiment and tested on this one. The verdict below uses all turns together; "
                          "\"On its own\" says whether that turn alone would pass the same checks.")
         table(turns, hide_index=True, width="stretch", column_config={
-            "Test experiment": st.column_config.TextColumn(pinned=True),
-            "Failures inside 80% range": st.column_config.NumberColumn(format="percent")})
+            "Test experiment": st.column_config.TextColumn(pinned=True)})
     test_rows = result["test_table"]
     test_key = "caplife_rul_zoom_test_" + hashlib.sha256(",".join(test_rows["Capacitor"]).encode()).hexdigest()[:12]
     test_charts = _show_zoomable([(test_key, lambda hours: (TEST_LEGEND, _test_chart(test_rows, hours, brush=True)))],
@@ -474,7 +474,7 @@ def _show_results(result: dict, attempts: int, context: dict) -> None:
 
     view = TrainView(
         source=context["source"], data_metrics=context["metrics"], split=context["split"],
-        tags=tags, data_note=data_note, excluded=excluded, tested=tested, tested_note=TESTED_NOTE,
+        tags=tags, data_note=data_note, excluded=excluded, tested=tested, tested_note=TESTED_NOTE, coverage_note=COVERAGE_NOTE,
         model_table=result["model_table"],
         test_legend=TEST_LEGEND, test_chart=test_charts[0][1], test_table=result["test_table"].round(1),
         passed=result["passed"], verdict=verdict, reasons=[] if result["passed"] else list(result["reasons"]),
@@ -491,15 +491,21 @@ def _show_results(result: dict, attempts: int, context: dict) -> None:
                                    "full. Both are built when you click.")
     report = {**result["report"], "splits_tried_on_this_data_in_session": attempts}
     row = st.container(horizontal=True)
+    # A download needs no rerun; one would also replace the files of the other buttons while a second click is on
+    # its way, so that download never came.
     row.download_button("Report (PDF)", lambda: pdf_bytes(view), "caplife_train_report.pdf", mime="application/pdf",
-                        type="primary", icon=":material/picture_as_pdf:", key="caplife_rul_report_pdf")
+                        type="primary", icon=":material/picture_as_pdf:", key="caplife_rul_report_pdf",
+                        on_click="ignore")
     row.download_button("Report (Excel)", lambda: xlsx_bytes(view), "caplife_train_report.xlsx",
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        icon=":material/table_view:", key="caplife_rul_report_xlsx")
+                        icon=":material/table_view:", key="caplife_rul_report_xlsx",
+                        on_click="ignore")
     row.download_button("Full report (JSON)", json.dumps(report, indent=2, allow_nan=False),
-                        "caplife_rul_report.json", mime="application/json", icon=":material/data_object:")
+                        "caplife_rul_report.json", mime="application/json", icon=":material/data_object:",
+                        on_click="ignore")
     row.download_button("Test results (CSV)", result["test_table"].round(1).to_csv(index=False),
-                        "caplife_rul_test_results.csv", mime="text/csv", icon=":material/download:")
+                        "caplife_rul_test_results.csv", mime="text/csv", icon=":material/download:",
+                        on_click="ignore")
 
 
 def render() -> None:
