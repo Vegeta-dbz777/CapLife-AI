@@ -1785,12 +1785,16 @@ def render() -> None:
     stem = f"caplife_{str(device).replace(' ', '_')}"
     row = st.container(horizontal=True)
     row.download_button("Report (PDF)", lambda: pdf_bytes(report()), f"{stem}_report.pdf", mime="application/pdf",
-                        type="primary", icon=":material/picture_as_pdf:", key="caplife_six_report_pdf")
+                        type="primary", icon=":material/picture_as_pdf:", key="caplife_six_report_pdf",
+                        on_click="ignore")
     row.download_button("Report (Excel)", lambda: xlsx_bytes(report()), f"{stem}_report.xlsx",
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        icon=":material/table_view:", key="caplife_six_report_xlsx")
+                        icon=":material/table_view:", key="caplife_six_report_xlsx",
+                        on_click="ignore")
     row.download_button("Fleet summary (CSV)", fleet.to_csv(index=False), "caplife_fleet.csv", mime="text/csv",
-                        icon=":material/download:", key="caplife_six_fleet_csv")
+                        icon=":material/download:", key="caplife_six_fleet_csv",
+                        on_click="ignore")
     row.download_button(f"{device} assessment (CSV)", readings.merge(assessment, on="Hours").to_csv(index=False),
                         f"{stem}_assessment.csv", mime="text/csv", icon=":material/download:",
-                        key="caplife_six_device_csv")
+                        key="caplife_six_device_csv",
+                        on_click="ignore")

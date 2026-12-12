@@ -491,15 +491,21 @@ def _show_results(result: dict, attempts: int, context: dict) -> None:
                                    "full. Both are built when you click.")
     report = {**result["report"], "splits_tried_on_this_data_in_session": attempts}
     row = st.container(horizontal=True)
+    # A download needs no rerun; one would also replace the files of the other buttons while a second click is on
+    # its way, so that download never came.
     row.download_button("Report (PDF)", lambda: pdf_bytes(view), "caplife_train_report.pdf", mime="application/pdf",
-                        type="primary", icon=":material/picture_as_pdf:", key="caplife_rul_report_pdf")
+                        type="primary", icon=":material/picture_as_pdf:", key="caplife_rul_report_pdf",
+                        on_click="ignore")
     row.download_button("Report (Excel)", lambda: xlsx_bytes(view), "caplife_train_report.xlsx",
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        icon=":material/table_view:", key="caplife_rul_report_xlsx")
+                        icon=":material/table_view:", key="caplife_rul_report_xlsx",
+                        on_click="ignore")
     row.download_button("Full report (JSON)", json.dumps(report, indent=2, allow_nan=False),
-                        "caplife_rul_report.json", mime="application/json", icon=":material/data_object:")
+                        "caplife_rul_report.json", mime="application/json", icon=":material/data_object:",
+                        on_click="ignore")
     row.download_button("Test results (CSV)", result["test_table"].round(1).to_csv(index=False),
-                        "caplife_rul_test_results.csv", mime="text/csv", icon=":material/download:")
+                        "caplife_rul_test_results.csv", mime="text/csv", icon=":material/download:",
+                        on_click="ignore")
 
 
 def render() -> None:
