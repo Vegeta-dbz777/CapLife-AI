@@ -367,8 +367,9 @@ def _model_row(user: dict, row, timezone) -> None:
                 scores = info.get("scores", {})
                 trained, built_in = scores.get("trained", {}), scores.get("built_in", {})
                 if trained.get("miss_h") is not None:
-                    test = (f"missed by {trained['miss_h']:,.0f} h on average, {trained['inside']:.0%} of failures "
-                            "inside its 80% range")
+                    from caplife.rul_workflow import coverage_text
+                    test = (f"missed by {trained['miss_h']:,.0f} h on average, "
+                            f"{coverage_text(trained['inside'], trained.get('could'))} of failures inside its 80% range")
                     if built_in.get("miss_h") is not None:
                         test += f" (built-in model: {built_in['miss_h']:,.0f} h)"
                     details.append(("Test", test))

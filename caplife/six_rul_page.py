@@ -27,6 +27,7 @@ from caplife.six_rul import (
 )
 from caplife import arrhenius
 from caplife import operating_conditions as conditions
+from caplife.rul_workflow import COVERAGE_NOTE, coverage_text
 from caplife.six_sim import ATMOSPHERE_KPA, CONDITION_COLUMNS, EOL_LIMITS, LIMIT_RANGES, SIGNALS
 from caplife.versioning import code_version
 
@@ -1312,12 +1313,12 @@ def _trained_card(info: dict) -> None:
         + (f"\n- **Split:** {info['split']}" if info.get("split") else ""))
     scores = info.get("scores", {})
     rows = [{"Model": name, "Average miss (h)": scores.get(key, {}).get("miss_h"),
-             "Failures inside 80% range": scores.get(key, {}).get("inside")}
+             "Failures inside 80% range": coverage_text(scores.get(key, {}).get("inside"), scores.get(key, {}).get("could"))}
             for name, key in (("This trained model", "trained"), ("Built-in model", "built_in"),
                               ("Average lifetime only", "average"))]
     st.markdown("**Test on capacitors it never saw**")
-    table(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
-        "Failures inside 80% range": st.column_config.NumberColumn(format="percent")})
+    table(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.caption(COVERAGE_NOTE)
     st.markdown("**What its data tested**\n\n" + "\n".join(f"- **{what}:** {value}"
                                                            for what, value in info.get("tested", [])))
     st.caption("Answers about conditions, limits or parameters outside these come from what the AI knew before "
@@ -1654,7 +1655,8 @@ def render() -> None:
                        f"{last['Sudden_failure_chance']:.0%}.")
         coverage = ("about 80% of the time on simulated test capacitors, but less often on real ones from public "
                     "aging studies" if not trained else
-                    f"for {trained['scores']['trained']['inside']:.0%} of the failures on the test capacitors of "
+                    f"for {coverage_text(trained['scores']['trained']['inside'], trained['scores']['trained'].get('could'))}"
+                    " of the failures on the test capacitors of "
                     f"“{trained['name']}”")
         metric_helps = [
             detail, f"{last['RUL_low_h']:,.0f} – {last['RUL_high_h']:,.0f} h. The true remaining life fell inside this "
