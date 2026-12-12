@@ -156,8 +156,17 @@ OVERALL_HEALTH = "Overall Remaining Health"
 
 
 def _compact(value: float) -> str:
-    """Short enough that a range fits its card: 480, 6.6k, 61k."""
-    return f"{value:,.0f}" if value < 1000 else f"{value / 1000:.1f}k" if value < 10_000 else f"{value / 1000:.0f}k"
+    """Short enough that a range fits its card: 480, 6.6k, 61.4k, 123k."""
+    return f"{value:,.0f}" if value < 1000 else f"{value / 1000:.1f}k" if value < 99_950 else f"{value / 1000:.0f}k"
+
+
+def _compact_range(low: float, high: float) -> str:
+    """An 80% range short enough for its card, to a tenth of a thousand hours below 100k: 4.5–5.8k h,
+    11.8–13.0k h, 480–1.2k h (whole thousands from 10k up hid changes of several hundred hours). The unit stays
+    with its number, so a narrow card breaks the range after the dash."""
+    if low < 1000 or high >= 99_950:
+        return f"{_compact(low)}–{_compact(high)}\u00a0h"
+    return f"{low / 1000:.1f}–{high / 1000:.1f}k\u00a0h"
 
 
 def _load() -> tuple[pd.DataFrame, str] | None:
@@ -1629,9 +1638,9 @@ def render() -> None:
                 detail += f" Remaining life is that age less its {last['Hours']:,.0f} h."
         metrics = [(PROBABLE_RUL, _hours(last["RUL_median_h"]), delta),
                    (RUL_RANGE, "0 h" if last["RUL_high_h"] <= 0 else
-                    f"{_compact(last['RUL_low_h'])}–{_compact(last['RUL_high_h'])} h", None),
+                    _compact_range(last['RUL_low_h'], last['RUL_high_h']), None),
                    (FAILURE_AGE, _hours(_eol(last)), None),
-                   (FAILURE_AGE_RANGE, f"{_compact(max(_eol(last, 'low'), 0))}–{_compact(_eol(last, 'high'))} h", None),
+                   (FAILURE_AGE_RANGE, _compact_range(max(_eol(last, 'low'), 0), _eol(last, 'high')), None),
                    (OVERALL_HEALTH, "<1%" if 0 < last["Overall_health_pct"] < 0.5
                     else f"{last['Overall_health_pct']:.0f}%", None)]
         metrics_note = detail

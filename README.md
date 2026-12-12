@@ -186,8 +186,13 @@ their life), at the readings whose conditions hold, the typical error with all s
 combinations. Within 5% of a limit
 the range is calibrated separately (Mondrian conformal prediction): it held the
 true value 81% of the time, with a typical error of 573 h, and the page says
-when a parameter is that close. A looser limit never shortens the predicted
-remaining life.
+when a parameter is that close. Changing the limits moves the answer only one
+way: loosening any limit, or several at once, never shortens the predicted
+remaining life or its range, and tightening never lengthens them. The network is
+read on a fixed grid of limit values from the default out to the one given, and
+each step keeps the longest (loosening) or shortest (tightening) life so far;
+values between grid points are interpolated. At the default limits the answer is
+unchanged.
 
 A second network forecasts each parameter's path from the latest reading to the
 predicted end of life, at 10% steps of the remaining life, as a median that never

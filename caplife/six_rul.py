@@ -50,7 +50,7 @@ import math
 import os
 import sys
 import zlib
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 
 import numpy as np
@@ -351,6 +351,51 @@ def cap_at_life_limit(age_h, low, mid, high) -> tuple[np.ndarray, np.ndarray, np
     age = np.asarray(age_h, dtype=float)
     return tuple(np.minimum(np.asarray(value, dtype=float), np.maximum(limit - age, 0.0))
                  for value, limit in zip((low, mid, high), arrhenius.LIFE_LIMIT_H))
+
+
+# Fixed points along each limit at which a prediction is made when a user's limit differs from the default:
+# every prediction is then monotone in every limit (see ``monotone_in_limits``). Each set holds the default and
+# both ends of the allowed range (``LIMIT_RANGES``).
+LIMIT_GRIDS = {
+    "capacitance_loss_pct": (5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0),
+    "esr_ratio": (1.2, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0),
+    "leakage_ratio": (1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0),
+    "expansion_um": (10.0, 20.0, 30.0, 40.0, 52.0, 65.0, 80.0, 100.0),
+    "h2_ml": (1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0),
+    "pressure_abs_kpa": (130.0, 160.0, 190.0, 220.0, 250.0, 280.0, 310.0, 350.0),
+}
+
+
+def _limit_axis(key: str, value: float) -> tuple[list[float], float]:
+    """The grid points from the default out to ``value`` (and one past it when it falls between two), in order
+    away from the default, and how far ``value`` lies between the last two (1 = on the last)."""
+    default, grid = EOL_LIMITS[key], np.asarray(LIMIT_GRIDS[key])
+    value = float(np.clip(value, grid[0], grid[-1]))
+    away = grid[grid > default] if value > default else grid[grid < default][::-1]
+    points = [default]
+    for point in away:
+        points.append(float(point))
+        if (point >= value - 1e-9) if value > default else (point <= value + 1e-9):
+            break
+    if np.isclose(points[-1], value):
+        return points, 1.0
+    return points, (value - points[-2]) / (points[-1] - points[-2])
+
+
+def limit_envelope(values: np.ndarray, axes: list[tuple[list[float], float]]) -> np.ndarray:
+    """Predictions on a grid of limits (one leading axis per changed limit, along its ``_limit_axis`` points,
+    then the predictions' own axes) made monotone in every limit, at the user's values.
+
+    The network's remaining life wobbles by a percent or so as a limit moves. Moving away from the default,
+    each prediction keeps the most (loosening) or the least (tightening) remaining life seen so far along every
+    changed limit in turn: that leaves the order along the earlier limits intact, so a looser limit never
+    shortens the remaining life and a tighter one never lengthens it, however many limits are changed. A value
+    between two grid points is interpolated (which keeps the order). At the default limits nothing changes."""
+    for axis, (points, _) in enumerate(axes):
+        values = (np.maximum if points[-1] > points[0] else np.minimum).accumulate(values, axis=axis)
+    for points, weight in axes:  # each in turn is now the first axis
+        values = (1 - weight) * values[-2] + weight * values[-1]
+    return values
 
 
 def rated_life(readings: pd.DataFrame) -> np.ndarray:
@@ -1260,6 +1305,76 @@ class SixRULModel:
         q = _predict(self.net, sequences(readings, measured, limits))
         return combine_real(q, *current_rates(readings, limits))
 
+    def limit_hours(self, readings: pd.DataFrame, measured, limits: dict | None, finish) -> np.ndarray:
+        """Remaining hours (n, 3: the 10th, 50th and 90th percentiles) at every reading from the third for these
+        limits, monotone in every end-of-life limit (``limit_envelope``). ``finish(q, nearest)`` turns the
+        network's percentiles of log(remaining real hours + offset) and the largest fraction of a limit used
+        into hours (calibration): for several limit settings at once, the rows (m, 3) and (m,) setting by
+        setting, each setting's rows the readings from the third.
+
+        Wear-out ends at the capacitance, ESR or leakage limit and the gas mechanism at the case-expansion, H2 or
+        pressure limit, so each mechanism is predicted with the other's limits at their defaults: the gas
+        limits cannot move the time to wear-out, nor the reverse. An end-of-life limit only rescales its
+        indicator's fraction of the limit used (cleaning and holding the worst level commute with that) and sets
+        the network's limit input, so the inputs for every limit follow from those for the default limits,
+        and the network runs once for all of them."""
+        configure_window(self.metadata)
+        measured = tuple(measured)
+        full = full_limits(limits)
+        others = {**full, **EOL_LIMITS}  # activation energies and ripple heating stay the user's
+        mask = np.array([signal in measured for signal in SIGNALS], dtype=float)
+        columns = [SIGNALS.index(signal) for signal in measured]
+        default = _allowance(EOL_LIMITS)
+
+        def scale(own: dict) -> np.ndarray:
+            given = _allowance(full_limits(own))
+            return np.array([default[signal] / given[signal] for signal in SIGNALS], dtype=np.float32)
+
+        def axes_of(signals):
+            return [(LIMIT_KEYS[signal], *_limit_axis(LIMIT_KEYS[signal], full[LIMIT_KEYS[signal]]))
+                    for signal in signals if signal in measured
+                    and not np.isclose(full[LIMIT_KEYS[signal]], EOL_LIMITS[LIMIT_KEYS[signal]])]
+
+        def settings(axes):
+            return [{**others, **dict(zip((key for key, _, _ in axes), values))}
+                    for values in product(*(points for _, points, _ in axes))]
+
+        wear_axes, gas_axes = axes_of(WEAR_SIGNALS), axes_of(GAS_SIGNALS)
+        wear, gas = settings(wear_axes), settings(gas_axes)
+        base = sequences(readings, measured, others)
+        real = base[:, :, -1:] == 0  # not padding
+        x = []
+        for own in wear + gas:
+            inputs = base.copy()
+            inputs[:, :, USED] *= scale(own)
+            inputs[:, :, LIMIT] = np.where(real, (limit_features(own) * mask).astype(np.float32), 0.0)
+            x.append(inputs)
+        q = _predict(self.net, np.concatenate(x)).reshape(len(x), len(base), 2, len(QUANTILES))
+        rate, gas_rate = current_rates(readings, others)
+        wear_q = [to_real_log(value[:, 0], rate) for value in q[:len(wear)]]
+        gas_q = [to_real_log(value[:, 1], gas_rate) for value in q[len(wear):]]
+        newest = np.nan_to_num(_network_inputs(readings, others)[1][MIN_READINGS - 1:])
+
+        def nearest(settings, signals):  # (settings, readings): the largest fraction used among ``signals``
+            own = [index for index in columns if SIGNALS[index] in signals]
+            if not own:
+                return np.full((len(settings), len(newest)), -np.inf)
+            scales = np.stack([scale(setting) for setting in settings])[:, None, own]
+            return (newest[None, :, own] * scales).max(axis=2)
+
+        # Every pairing of a wear-out setting with a gas setting: whichever mechanism ends first.
+        q = np.minimum(np.stack(wear_q)[:, None], np.stack(gas_q)[None])
+        used = np.maximum(nearest(wear, WEAR_SIGNALS)[:, None], nearest(gas, GAS_SIGNALS)[None])
+        values = finish(q.reshape(-1, q.shape[-1]), used.reshape(-1))
+        axes = wear_axes + gas_axes
+        values = values.reshape(*(len(points) for _, points, _ in axes), len(newest), values.shape[-1])
+        return limit_envelope(values, [(points, weight) for _, points, weight in axes])
+
+    def calibrated_hours(self, readings: pd.DataFrame, measured):
+        """``finish`` for ``limit_hours``: the calibrated 80% range and median in hours."""
+        key = subset_key(measured)
+        return lambda q, nearest: np.column_stack(padded_hours(q, self.interval_pad(readings, key, nearest)))
+
     def interval_pad(self, readings: pd.DataFrame, key: str, nearest: np.ndarray) -> np.ndarray:
         """The calibrated widening of each 80% range in log space, by how close the nearest parameter is to its
         limit and by which operating conditions the history records (with some but not all: the wider)."""
@@ -1292,16 +1407,9 @@ class SixRULModel:
         columns = [SIGNALS.index(signal) for signal in measured]
         rows = []
         if len(readings) >= MIN_READINGS:
-            q = self.real_quantiles(readings, measured, limits)
-            # Remaining life can only grow when a limit is loosened, so it is never predicted below that
-            # for the limits tightened to the defaults (each quantile is monotone in the limits).
-            floor = {key: (min(value, EOL_LIMITS[key]) if key in EOL_LIMITS else value)
-                     for key, value in full_limits(limits).items()}
-            if floor != full_limits(limits):
-                q = np.maximum(q, self.real_quantiles(readings, measured, floor))
-            nearest = seen.to_numpy()[MIN_READINGS - 1:].max(axis=1)
-            pad = self.interval_pad(readings, key, nearest)
-            low, mid, high = padded_hours(q, pad)
+            # A looser limit never shortens the remaining life, nor a tighter one lengthens it.
+            hours = self.limit_hours(readings, measured, limits, self.calibrated_hours(readings, measured))
+            low, mid, high = hours[:, 0], hours[:, 1], hours[:, 2]
             if cap:
                 low, mid, high = cap_at_life_limit(readings["Hours"].to_numpy(dtype=float)[MIN_READINGS - 1:],
                                                    low, mid, high)
