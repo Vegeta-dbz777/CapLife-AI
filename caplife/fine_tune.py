@@ -543,6 +543,7 @@ def _tensors(content: bytes) -> dict:
 def _inputs_signature() -> dict:
     from caplife.rul_workflow import FEATURE_LABELS
     return {"step_features": list(six_rul.STEP_FEATURES), "window": six_rul.WINDOW,
+            "recent_readings": six_rul.RECENT_READINGS,
             "duration_features": sorted(FEATURE_LABELS)}
 
 

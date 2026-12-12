@@ -132,26 +132,30 @@ ESR at 2× initial, leakage at 5× initial, case expansion of 52 µm, 6 mL of
 generated H₂ and internal pressure at 250 kPa. Each training capacitor had
 limits drawn at random from the ranges the app allows (30% kept the defaults),
 and every limit is an input to the network, so it predicts the time to the
-limits a user sets. On 2,000 further simulated capacitors with the default limits
+limits a user sets. Each simulated capacitor was inspected between 12 and 400 times over its
+life (every density equally likely by ratio), and the network reads the latest 8 readings
+plus 8 spread evenly over the earlier history, so a closely inspected capacitor's whole
+history counts, not only its last few weeks. On 2,000 further simulated capacitors with the default limits
 (lives are long at the cooler temperatures, so errors are given in hours and as a share
 of the true remaining life), at every reading whose operating conditions hold until end
 of life (a prediction is the remaining life if the latest conditions hold; see below):
 
 | Parameters | Typical error, with conditions | Without conditions | True RUL inside 80% range | Trend line |
 |---|---|---|---|---|
-| All six | 2,395 h (9%) | 2,836 h (10%) | 80% | 9,186 h |
-| Capacitance, ESR, leakage | 3,229 h (11%) | 3,622 h (12%) | 81% | 10,777 h |
-| Capacitance, ESR | 3,888 h (12%) | 4,285 h (14%) | 83% | 12,176 h |
-| Capacitance only | 7,148 h (21%) | 7,486 h (22%) | 84% | 19,589 h |
+| All six | 1,943 h (6%) | 2,535 h (8%) | 81% | 17,546 h |
+| Capacitance, ESR, leakage | 2,464 h (7%) | 3,217 h (10%) | 82% | 20,659 h |
+| Capacitance, ESR | 3,215 h (9%) | 4,328 h (13%) | 83% | 23,762 h |
+| Capacitance only | 7,822 h (21%) | 10,710 h (29%) | 84% | 32,524 h |
 
-Without the rated life the typical error is about the same (9%, 11%, 13%, 23%):
+The trend line extrapolates the last three readings, which are close together on a
+closely inspected capacitor, so its error is large there.
+Without the rated life the typical error is about the same (6%, 8%, 10%, 25%):
 the rated life only sets the starting estimate, and each capacitor's own drift
-decides. Knowing the recorded conditions barely changes the typical error (with
-capacitance and ESR alone it is even slightly higher), because the drift already
-shows how fast a capacitor ages and most of the spread is its own chemistry; the
-conditions matter for what happens next, when they change or are planned to. Across
-the 63 combinations the 80% range held the true value 80–84% of the time with
-conditions recorded and 81–87% without. These test lives are the simulator's,
+decides. Knowing the recorded conditions helps less than the drift itself,
+because the drift already shows how fast a capacitor ages and most of the spread is
+its own chemistry; the conditions matter most for what happens next, when they change
+or are planned to. Across the 63 combinations the 80% range held the true value 79–87%
+of the time with conditions recorded and 78–87% without. These test lives are the simulator's,
 without the age limit.
 
 A prediction is the remaining life if the latest conditions hold; a change
@@ -159,7 +163,7 @@ nobody planned cannot be foreseen. So the 80% range is calibrated on readings wh
 conditions do hold until end of life. Half the simulated capacitors move to new
 conditions part-way through life, unannounced; at the readings with such a change
 still ahead (a quarter of the test readings above) the true remaining life was inside
-the range only 24% of the time. Calibrating on those as well made every steady
+the range only 19% of the time. Calibrating on those as well made every steady
 capacitor's range wider than it promised: it held their true value 91% of the time
 instead of 80%, and was about 12% wider. A planned change, entered on the page, moves
 the remaining life by the aging law: below the rated temperature, 10 °C cooler or
@@ -167,29 +171,29 @@ warmer changes all three percentiles by exactly the Arrhenius factor (about 1.9�
 and 0.53×), whichever way the life ends, unless the age limit caps it. On 300
 fresh simulated capacitors whose true end is the earlier of the simulator's end of
 life and an age limit drawn like the app's, at the readings whose conditions hold, the
-80% range from all six parameters held the true remaining life 78–93% of the time (by
-how much of the life had passed; the most at a tenth of the life). It narrows as
-readings arrive: its high end of life was typically 1.9× its low end at a tenth of the
+80% range from all six parameters held the true remaining life 78–89% of the time from
+a tenth to half of the life (the most at a tenth). It narrows as
+readings arrive: its high end of life was typically 1.95× its low end at a tenth of the
 life (about the spread of the whole population, since a fresh capacitor has shown
-little of its own), 1.45× at a fifth, 1.16× at 40%, 1.14× at 70% and 1.09× at 90%
+little of its own), 1.47× at a fifth, 1.15× at 40%, 1.14× at 70% and 1.08× at 90%
 (late in life often the age limit's own spread). Without the rated life it held the
-true value 80–91% of the time, and was 2.2× wide at a tenth of the life and 1.5× at a
-fifth, then the same.
+true value 79–84% of the time, and was 2.35× wide at a tenth of the life and 1.57× at a
+fifth, then about the same.
 
 On 2,000 more with random limits (half of them inspected again in the last 3% of
 their life), at the readings whose conditions hold, the typical error with all six is
-1,789 h (11%) and the 80% range held the true value 80–84% of the time across all 63
+1,489 h (8%) and the 80% range held the true value 80–87% of the time across all 63
 combinations. Within 5% of a limit
 the range is calibrated separately (Mondrian conformal prediction): it held the
-true value 79% of the time, with a typical error of 671 h, and the page says
+true value 81% of the time, with a typical error of 573 h, and the page says
 when a parameter is that close. A looser limit never shortens the predicted
 remaining life.
 
 A second network forecasts each parameter's path from the latest reading to the
 predicted end of life, at 10% steps of the remaining life, as a median that never
 improves and a calibrated 80% range. On the test capacitors its median is
-typically within 0.7–2.4% of the limit halfway there and 1.6–5.2% at end of life,
-and the range held the true path 79–81% of the time. The trend charts start at the
+typically within 0.5–2.1% of the limit halfway there and 0.9–3.8% at end of life,
+and the range held the true path 78–82% of the time. The trend charts start at the
 first reading: measured readings, then the forecast.
 
 Aging damage is treated as lasting: health and end of life use the worst level a
@@ -207,12 +211,12 @@ On real capacitors from three public aging studies the built-in model was not
 reliable. It reads the pace of aging from the drift itself (during training, half
 the examples without a recorded temperature, redrawn every pass, had their time
 scale made up to 300× faster or 3× slower), so on the PoFINN overstress test its typical
-error was 29% of the true remaining life, below the trend line's 39%, and the true
-value was inside the 80% range 67% of the time. In the faster NASA EOS-2 test real
+error was 32% of the true remaining life, below the trend line's 39%, and the true
+value was inside the 80% range 80% of the time. In the faster NASA EOS-2 test real
 capacitors lost capacitance within tens of hours, faster than any simulated one, and
-the model's typical prediction was 217 h against a true 47 h; in the slow NASA ES14
-test it was 242 h against a true 899 h. In both the true value was rarely inside the
-80% range. Retrain with
+the model's typical prediction was 220 h against a true 47 h, never inside the 80%
+range; in the slow NASA ES14 test it was 876 h against a true 899 h, but the true
+value was inside the 80% range only 52% of the time. Retrain with
 `python -m caplife.six_rul --output artifacts/six_rul`, then rerun the real-capacitor
 check with `python -m caplife.real_capacitor_check`.
 

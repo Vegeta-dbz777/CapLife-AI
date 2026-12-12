@@ -159,9 +159,10 @@ def test_monitor_takes_user_limits_and_forecasts_parameter_trends():
     reset = lambda: app.button(key=f"caplife_six_reset_{device}")
     assert reset().disabled  # nothing to reset while every limit is at its default
     before = metric(app, "Overall Remaining Health")
-    app.number_input(key=f"caplife_six_limit_{device}_Capacitance_uF").set_value(40.0).run()
+    # A tighter limit must shorten the life; a looser one's effect can be too small to show.
+    app.number_input(key=f"caplife_six_limit_{device}_Capacitance_uF").set_value(10.0).run()
     assert not app.exception
-    assert metric(app, "Overall Remaining Health") != before or before == "100%"
+    assert metric(app, "Overall Remaining Health") != before
     assert any("Custom limits:" in c.value for c in app.caption)
     assert not reset().disabled
     app.number_input(key=f"caplife_six_limit_{device}_Capacitance_uF").set_value(20.0).run()
