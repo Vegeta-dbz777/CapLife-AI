@@ -204,13 +204,15 @@ def all_landmarks(readings: pd.DataFrame, labels: pd.DataFrame, signals: tuple[s
             dropped[label.Cap_ID] = found
             continue
         # The evaluation landmark is chosen from the readings and the ID alone, never from the outcome, and
-        # never the last reading (often the check that found the capacitor failed).
-        candidates = found[:-1] or found
+        # never one of the last two readings: the last is often the check that found the capacitor failed and the
+        # one before it the last check that found it working, after which the remaining life may be close to zero.
+        candidates = found[:-2] or found[:-1] or found
         evaluation_age = candidates[_pick(label.Cap_ID, len(candidates))][0]
         usable = [(age, values) for age, values in found if age < label.Last_alive_h]
         if evaluation_age >= label.Last_alive_h:
-            dropped[label.Cap_ID] = ("Too few readings before it was last seen working: the reading its forecast "
-                                     "would be tested from is not before that age")
+            dropped[label.Cap_ID] = (f"Its test reading (at {evaluation_age:,.0f} h, chosen from its ID, not its "
+                                     f"outcome) is not before it was last seen working ({label.Last_alive_h:,.0f} h), "
+                                     "so a forecast from it could not be checked")
             continue
         upper = math.inf if pd.isna(label.Failure_by_h) else float(label.Failure_by_h)
         for age, values in usable:
@@ -422,11 +424,34 @@ def _test_table(test: pd.DataFrame, band: np.ndarray) -> pd.DataFrame:
     })
 
 
+COVERAGE_NOTE = ("Failures inside 80% range: checks only show that a capacitor failed somewhere between the last check "
+                 "that found it working and the one that found it failed. The first figure counts a failure only when "
+                 "the range covers that whole gap, the second when it reaches into it; the true share lies between "
+                 "them. A narrow range can hold the failure and still miss part of a long gap, so it can score low on "
+                 "the first figure. The pass checks use the first.")
+
+
+def coverage_text(surely: float | None, possibly: float | None = None) -> str | None:
+    """The share of test failures inside the 80% range as people read it: "44–84%" (surely inside: the range
+    covers the whole gap between the checks around the failure; possibly: it reaches into it), or one figure when
+    they agree or only the first is known (models saved before both were kept)."""
+    if surely is None:
+        return None
+    if possibly is None or round(100 * possibly) == round(100 * surely):
+        return f"{surely:.0%}"
+    return f"{100 * surely:.0f}–{possibly:.0%}"
+
+
+def _coverage(score: dict) -> str | None:
+    return coverage_text(score["definite_80pct_band_coverage_observed_events"],
+                         score["possible_80pct_band_coverage_observed_events"])
+
+
 def _model_table(scores: dict, ranges: dict) -> pd.DataFrame:
     return pd.DataFrame([{
         "Model": MODEL_LABELS[name],
         "Average miss (h)": scores[name]["mean_distance_to_observed_window_h"],
-        "Failures inside 80% range": scores[name]["definite_80pct_band_coverage_observed_events"],
+        "Failures inside 80% range": _coverage(scores[name]),
         "Typical 80% range width (h)": scores[name]["median_band_width_h"],
         "Range": ranges[name],
     } for name in MODEL_LABELS])
@@ -528,7 +553,7 @@ def _turn_row(experiment: str, test: pd.DataFrame, scores: dict, reasons: list[s
         "Test capacitors": int(test["device"].nunique()),
         "Observed failures": int(trained["bounded_or_exact_events"]),
         "Average miss (h)": trained["mean_distance_to_observed_window_h"],
-        "Failures inside 80% range": trained["definite_80pct_band_coverage_observed_events"],
+        "Failures inside 80% range": _coverage(trained),
         "Typical 80% range width (h)": trained["median_band_width_h"],
         "Built-in model miss (h)": scores["built_in"]["mean_distance_to_observed_window_h"],
         "Average lifetime miss (h)": scores["intercept_only"]["mean_distance_to_observed_window_h"],
