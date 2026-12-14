@@ -175,9 +175,8 @@ def _load() -> tuple[pd.DataFrame, str] | None:
         st.session_state.pop("caplife_six_source", None)
     source = st.radio("Data", (UPLOAD, SAVED), horizontal=True, key="caplife_six_source", persist_state="session",
                       help="Upload a measurement file, or open one you saved to your account.")
-    from caplife.rul_workflow import TEMPLATE_HELP, TEMPLATE_READINGS
-    template = TEMPLATE_READINGS.loc[:, ["Cap_ID", "Hours", *SIGNALS, *CONDITION_COLUMNS]].assign(
-        **{ACTUAL_FAILURE: ""}).to_csv(index=False)
+    from caplife.rul_workflow import TEMPLATE_HELP, monitor_template_csv
+    template = monitor_template_csv()
     if source == SAVED:
         picked = saved_picker("six_parameter", "caplife_six")
         if picked is None:
@@ -186,7 +185,7 @@ def _load() -> tuple[pd.DataFrame, str] | None:
         return _parse(files["measurements"], name, save=False)
     upload = kept_file_uploader("Measurement file (CSV or Excel)", key="caplife_six_upload")
     st.download_button("Download CSV template", template, "caplife_six_parameter_template.csv", mime="text/csv",
-                       help=TEMPLATE_HELP + " Actual_failure_h is optional: for a capacitor that has already "
+                       help=TEMPLATE_HELP + " Actual Failure (h) is optional: for a capacitor that has already "
                                             "failed, the age it failed at, on its rows. The app then checks its "
                                             "prediction against it. Leave it blank otherwise.")
     st.caption("Uploads are processed on the app server and are not stored unless you sign in and save them.")

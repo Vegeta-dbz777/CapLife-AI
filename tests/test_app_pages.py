@@ -586,12 +586,26 @@ def test_removing_a_file_with_its_cross_forgets_it_and_stays_on_the_page():
 
 def test_the_monitor_template_uploads_as_one_example_capacitor():
     app = open_workspace("Monitor and Predict")
-    from caplife.rul_workflow import TEMPLATE_READINGS
-    from caplife.six_rul_page import CONDITION_COLUMNS, SIGNALS
-    payload = TEMPLATE_READINGS.loc[:, ["Cap_ID", "Hours", *SIGNALS, *CONDITION_COLUMNS]].to_csv(index=False).encode()
+    from caplife.rul_workflow import monitor_template_csv
+    payload = monitor_template_csv().encode()
     app.get("file_uploader")[0].upload("template.csv", payload, "text/csv").run()
     assert not app.exception, app.exception
     assert metric(app, "Capacitors") == "1"
+
+
+def test_the_monitor_template_has_readable_headers_that_all_read_back():
+    from caplife.file_reader import read_measurement_file
+    from caplife.rul_workflow import monitor_template_csv
+    from caplife.six_rul_page import ACTUAL_FAILURE, CONDITION_COLUMNS, SIGNALS
+    text = monitor_template_csv()
+    assert text.startswith("\ufeff")  # so Excel opens it as UTF-8 and shows °C
+    assert text[1:].splitlines()[0] == (
+        "Cap_ID,Hours,Capacitance (uF),ESR (ohm),Leakage Current (uA),Case Expansion (um),H2 Generated (mL),"
+        "Internal Pressure (kPa),Ambient Temperature (°C),Core Temperature (°C),Rated Temperature (°C),"
+        "Applied Voltage (V),Rated Voltage (V),Applied Ripple (A),Rated Ripple (A),Operating Frequency (Hz),"
+        "Rated Life (h),Actual Failure (h)")
+    frame, _ = read_measurement_file(text.encode(), "caplife_six_parameter_template.csv")
+    assert set(frame.columns) == {"Cap_ID", "Hours", *SIGNALS, *CONDITION_COLUMNS, ACTUAL_FAILURE}
 
 
 def test_actual_failure_ages_show_on_the_fleet_and_the_remaining_life_chart():
