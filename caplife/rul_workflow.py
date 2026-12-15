@@ -258,6 +258,26 @@ def measurement_template_csv() -> str:
     return TEMPLATE_READINGS.loc[:, list(MEASUREMENT_TEMPLATE_COLUMNS)].to_csv(index=False)
 
 
+# The Monitor and Predict template: readable headers, each with its unit in brackets. The file reader maps them
+# back to the internal names (Capacitance (uF) -> Capacitance_uF and so on).
+MONITOR_TEMPLATE_HEADERS = {
+    "Cap_ID": "Cap_ID", "Hours": "Hours", "Capacitance_uF": "Capacitance (uF)", "ESR_ohm": "ESR (ohm)",
+    "Leakage_uA": "Leakage Current (uA)", "Case_Expansion_um": "Case Expansion (um)",
+    "H2_Generated_mL_STP": "H2 Generated (mL)", "Pressure_Abs_kPa": "Internal Pressure (kPa)",
+    "Ambient_C": "Ambient Temperature (°C)", "Core_C": "Core Temperature (°C)",
+    "Rated_Temp_C": "Rated Temperature (°C)", "Voltage_V": "Applied Voltage (V)", "Rated_V": "Rated Voltage (V)",
+    "Ripple_A": "Applied Ripple (A)", "Rated_Ripple_A": "Rated Ripple (A)", "Ripple_Hz": "Operating Frequency (Hz)",
+    "Rated_Life_h": "Rated Life (h)", "Actual_failure_h": "Actual Failure (h)",
+}
+
+
+def monitor_template_csv() -> str:
+    """The Monitor and Predict template. It starts with a byte-order mark so Excel reads it as UTF-8 and shows °C."""
+    readings = TEMPLATE_READINGS.assign(Actual_failure_h="")
+    return "\ufeff" + readings.loc[:, list(MONITOR_TEMPLATE_HEADERS)].rename(
+        columns=MONITOR_TEMPLATE_HEADERS).to_csv(index=False, float_format="%g")
+
+
 def outcome_template_csv() -> str:
     """Three example outcomes: one that reached a limit, one that failed suddenly, one still working (blank
     Failure_by_h and Failure_mode). Failure_mode is optional: limit or sudden (open circuit, short, vent)."""
