@@ -10,6 +10,7 @@ from caplife.rul_workflow import (
     SPLIT_BY_DEVICE, SPLIT_BY_EXPERIMENT, SPLIT_ROTATE, device_roles, outcome_template_csv, read_outcomes,
     run_rul_workflow,
 )
+from caplife import fine_tune
 from caplife.six_indicator_validation import OUTCOME_COLUMNS
 
 PREDICTED = ["Predicted failure age (h)", "80% range from (h)", "80% range to (h)"]
@@ -276,6 +277,14 @@ def test_the_progress_bar_moves_while_a_model_trains(example):
     run_rul_workflow(measurements, outcomes, SPLIT_BY_EXPERIMENT, "SYN_EXP_C", "SYN_EXP_B",
                      progress=lambda share, text: seen.append(share))
     assert len(seen) > 10 and seen == sorted(seen) and seen[-1] == 1.0  # every pass over the data, in order
+
+
+def test_training_uses_one_cpu_thread(example):
+    import torch
+    torch.set_num_threads(4)  # as PyTorch would choose from the machine's core count
+    measurements, outcomes = example
+    run_rul_workflow(measurements, outcomes, SPLIT_BY_EXPERIMENT, "SYN_EXP_C", "SYN_EXP_B")
+    assert torch.get_num_threads() == fine_tune.TRAINING_THREADS == 1
 
 
 def test_a_test_reading_is_never_the_last_check_found_working(example):

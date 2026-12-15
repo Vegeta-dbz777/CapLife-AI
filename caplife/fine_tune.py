@@ -50,6 +50,17 @@ Z90 = float(ndtri(0.9))
 LATE_STAGE = 0.5
 BUILT_IN_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "six_rul"
 REPLAY_SEED = 4242
+# Training runs on one CPU thread. The networks are small, so more threads gain little (one training took 83 s
+# on one thread and 70 s on four), while starting more threads than the server lets the app use slows
+# training down many times over (695 s for eight threads on two cores). PyTorch counts the machine's cores,
+# not the share a hosted app may use, and several visitors can train at once.
+TRAINING_THREADS = 1
+
+
+def use_training_threads() -> None:
+    """Limit PyTorch to ``TRAINING_THREADS`` CPU threads before training."""
+    if torch.get_num_threads() != TRAINING_THREADS:
+        torch.set_num_threads(TRAINING_THREADS)
 
 
 @lru_cache(maxsize=1)
@@ -263,6 +274,7 @@ def fine_tune(base: SixRULModel, data: dict, replay: dict, seed: int = 7, epochs
               on_epoch=None) -> tuple:
     """Both networks, continued from the built-in weights on the lab's examples plus simulated replay.
     ``on_epoch(done, total)`` is told after each pass over the data (for a progress bar)."""
+    use_training_threads()
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
     net, path_net = copy.deepcopy(base.net), copy.deepcopy(base.path_net)
