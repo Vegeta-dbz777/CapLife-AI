@@ -120,6 +120,29 @@ def test_each_template_holds_three_example_rows_that_read_cleanly():
     assert _labels(outcomes)["Failure_mode"].tolist()[:2] == ["limit", "sudden"]  # accepted by training
 
 
+def test_train_templates_have_readable_headers_that_all_read_back():
+    from caplife.file_reader import read_measurement_file
+    from caplife.rul_workflow import MEASUREMENT_TEMPLATE_COLUMNS, measurement_template_csv
+    text = measurement_template_csv()
+    assert text.startswith("\ufeff")  # so Excel opens it as UTF-8 and shows °C
+    assert text[1:].splitlines()[0] == (
+        "Cap_ID,Hours,Capacitance (uF),ESR (ohm),Leakage Current (uA),Case Expansion (um),H2 Generated (mL),"
+        "Internal Pressure (kPa),ESR Test Frequency (Hz),ESR Test Temperature (°C),Ambient Temperature (°C),"
+        "Core Temperature (°C),Rated Temperature (°C),Applied Voltage (V),Rated Voltage (V),Applied Ripple (A),"
+        "Rated Ripple (A),Operating Frequency (Hz),Rated Life (h)")
+    assert ",5000\n" in text and ".0," not in text  # whole numbers without '.0', as in the Monitor template
+    frame, _ = read_measurement_file(text.encode(), "caplife_rul_measurements_template.csv")
+    assert frame.columns.tolist() == list(MEASUREMENT_TEMPLATE_COLUMNS)
+    outcomes = outcome_template_csv()
+    assert outcomes[1:].splitlines()[0] == "Cap_ID,Experiment_ID,Endpoint,Last Alive (h),Failure By (h),Failure Mode"
+    assert read_outcomes(outcomes.encode()).columns.tolist() == [*OUTCOME_COLUMNS, "Failure_mode"]
+
+
+def test_outcome_files_with_the_older_column_names_still_read():
+    old = b"Cap_ID,Experiment_ID,Endpoint,Last_alive_h,Failure_by_h,Failure_mode\nA,E,x,10,20,limit\n"
+    assert read_outcomes(old).columns.tolist() == [*OUTCOME_COLUMNS, "Failure_mode"]
+
+
 def test_fewer_parameters_train_on_the_ones_every_capacitor_has(example):
     measurements, outcomes = example
     three = measurements[["Cap_ID", "Hours", "Capacitance_uF", "ESR_ohm", "Leakage_uA"]]
@@ -160,7 +183,7 @@ def test_stated_sudden_failures_add_a_sudden_failure_part(example):
     history = measurements.loc[measurements["Cap_ID"].eq("SYN_RUNNING_2")].reset_index(drop=True)
     last = result["model"].assess(history, result["parameters"]).iloc[-1]
     assert 0 < last["Sudden_failure_chance"] < 1
-    with pytest.raises(ValueError, match="Failure_mode must be limit, sudden or blank"):
+    with pytest.raises(ValueError, match="Failure Mode must be limit, sudden or blank"):
         run_rul_workflow(measurements, stated.assign(Failure_mode="melted"), SPLIT_BY_DEVICE)
 
 

@@ -45,6 +45,20 @@ def test_column_name_variations_are_recognised():
     assert any("Recognised" in n for n in notes)
 
 
+def test_a_column_the_app_does_not_use_is_named_in_the_notes():
+    misspelled = ROWS.rename(columns={"ESR_ohm": "ESR (ohms)", "Capacitance_uF": "Capacitnce (uF)"})
+    frame, notes = read(misspelled.to_csv(index=False).encode())
+    assert "Capacitance_uF" not in frame and "ESR_ohm" in frame
+    assert any("Left out 1 column the app does not use: 'Capacitnce (uF)'" in n for n in notes)
+
+
+def test_esr_test_conditions_are_recognised_by_their_readable_names():
+    rows = ROWS.assign(**{"ESR Test Frequency (Hz)": 100000, "ESR Test Temperature (°C)": 25})
+    frame, notes = read(rows.to_csv(index=False).encode())
+    assert {"ESR_Test_Hz", "ESR_Test_Temp_C"} <= set(frame.columns)
+    assert not any("Left out" in n for n in notes)
+
+
 def test_missing_markers_bad_rows_and_repeats_are_handled_without_rejecting_the_file():
     text = ROWS.astype(str)
     text.loc[1, "ESR_ohm"] = "n/a"
