@@ -75,6 +75,10 @@ ALIASES = {
     "Rated_Life_h": ("Rated_Life_h", "Rated life (h)", "Rated life", "Rated lifetime (h)", "Rated lifetime",
                      "Endurance (h)", "Endurance", "Load life (h)", "Load life", "Useful life (h)", "Lifetime (h)",
                      "Life (h)", "L0 (h)"),
+    "ESR_Test_Hz": ("ESR_Test_Hz", "ESR Test Frequency (Hz)", "ESR test frequency", "ESR frequency (Hz)",
+                    "ESR frequency", "ESR test Hz", "ESR_Test_Frequency_Hz"),
+    "ESR_Test_Temp_C": ("ESR_Test_Temp_C", "ESR Test Temperature (C)", "ESR test temperature", "ESR temperature (C)",
+                        "ESR temperature", "ESR test temp (C)", "ESR test temp"),
     # Optional: the age at which a capacitor actually failed, when known, in the same unit as the time column.
     "Actual_failure_h": ("Actual_failure_h", "Actual failure (h)", "Actual failure", "Actual failure age (h)",
                          "Actual failure age", "Failure age (h)", "Failure age", "Failed at (h)", "Failed at",
@@ -189,6 +193,12 @@ def read_measurement_file(payload: bytes, filename: str | None = None, time_unit
         raise RealDataValidationError(
             f"Could not find a {' or '.join(missing)} column. Columns found: {found}. Name the capacitor column "
             "Cap_ID and the time column Hours (or Days, Weeks).")
+    ignored = [str(c) for c in frame.columns if c not in ALIASES and str(c).strip()]
+    if ignored:
+        shown = ", ".join(f"'{c}'" for c in ignored[:6]) + (" …" if len(ignored) > 6 else "")
+        notes.append(f"Left out {count(len(ignored), 'column')} the app does not use: {shown}. "
+                     + ("If it holds readings, check its name" if len(ignored) == 1 else
+                        "If any of them hold readings, check their names") + " against the template.")
     frame = frame[[c for c in frame.columns if c in ALIASES]].copy()
     frame["Cap_ID"] = frame["Cap_ID"].astype(str).str.strip()
 

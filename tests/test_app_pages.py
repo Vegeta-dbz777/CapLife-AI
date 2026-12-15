@@ -505,7 +505,7 @@ def test_train_the_ai_names_the_bad_file_and_flags_outcome_mistakes_on_upload():
     ghost = pd.concat([frame, frame.head(1).assign(Cap_ID="GHOST-1")]).to_csv(index=False).encode()
     assert "Outcome rows name capacitors with no measurements: GHOST-1" in upload(measurements, ghost)
     broken = frame.assign(Failure_mode="broken").to_csv(index=False).encode()
-    assert "Failure_mode must be limit, sudden or blank" in upload(measurements, broken)
+    assert "Failure Mode must be limit, sudden or blank" in upload(measurements, broken)
 
 
 def test_suggested_model_names_drop_the_measurements_part_of_the_file_name():

@@ -168,13 +168,13 @@ def _labels(outcomes: pd.DataFrame) -> pd.DataFrame:
         mode = labels["Failure_mode"].astype("string").str.strip().str.lower().fillna("")
         wrong = sorted(set(mode) - {"", "limit", "sudden"})
         if wrong:
-            raise ValueError("Failure_mode must be limit, sudden or blank (blank: worked out from the readings); "
+            raise ValueError("Failure Mode must be limit, sudden or blank (blank: worked out from the readings); "
                              f"found {', '.join(wrong[:3])}.")
         labels["Failure_mode"] = mode
     for column in ("Cap_ID", "Experiment_ID", "Endpoint"):
         labels[column] = labels[column].astype("string").str.strip()
         if labels[column].isna().any() or labels[column].eq("").any():
-            raise ValueError(f"{column} must be recorded for every outcome.")
+            raise ValueError(f"{OUTCOME_HEADERS[column]} must be recorded for every outcome.")
     if labels["Cap_ID"].duplicated().any():
         raise ValueError("Include exactly one outcome row per capacitor.")
     if labels["Endpoint"].nunique() != 1:
@@ -184,10 +184,11 @@ def _labels(outcomes: pd.DataFrame) -> pd.DataFrame:
         try:
             labels[column] = pd.to_numeric(text, errors="raise").astype(float)
         except (ValueError, TypeError) as error:
-            raise ValueError(f"{column} must be a number of hours (blank Failure_by_h means still working).") from error
+            raise ValueError(f"{OUTCOME_HEADERS[column]} must be a number of hours (a blank Failure By (h) means "
+                             "still working).") from error
     lo, hi = labels["Last_alive_h"], labels["Failure_by_h"].fillna(np.inf)
     if not np.isfinite(lo).all() or (lo < 0).any() or (hi < lo).any():
-        raise ValueError("Invalid outcome ages: Last_alive_h must be at most Failure_by_h. A blank Failure_by_h "
+        raise ValueError("Invalid outcome ages: Last Alive (h) must be at most Failure By (h). A blank Failure By (h) "
                          "means the capacitor was still working.")
     return labels
 
@@ -234,7 +235,7 @@ def all_landmarks(readings: pd.DataFrame, labels: pd.DataFrame, signals: tuple[s
 
 
 MEASUREMENT_TEMPLATE_COLUMNS = ("Cap_ID", "Hours", *SIGNALS, "ESR_Test_Hz", "ESR_Test_Temp_C", "Ambient_C", "Core_C",
-                                "Voltage_V", "Rated_V", "Ripple_A", "Rated_Ripple_A", "Ripple_Hz", "Rated_Temp_C",
+                                "Rated_Temp_C", "Voltage_V", "Rated_V", "Ripple_A", "Rated_Ripple_A", "Ripple_Hz",
                                 "Rated_Life_h")
 
 
@@ -254,38 +255,55 @@ TEMPLATE_HELP = ("Three example rows: one capacitor checked at 0, 100 and 200 h.
                  "checks per lifetime works best.")
 
 
-def measurement_template_csv() -> str:
-    return TEMPLATE_READINGS.loc[:, list(MEASUREMENT_TEMPLATE_COLUMNS)].to_csv(index=False)
-
-
-# The Monitor and Predict template: readable headers, each with its unit in brackets. The file reader maps them
-# back to the internal names (Capacitance (uF) -> Capacitance_uF and so on).
-MONITOR_TEMPLATE_HEADERS = {
+# The downloadable templates use readable headers, each with its unit in brackets. The file readers map them back
+# to the internal names (Capacitance (uF) -> Capacitance_uF, Last Alive (h) -> Last_alive_h and so on).
+TEMPLATE_HEADERS = {
     "Cap_ID": "Cap_ID", "Hours": "Hours", "Capacitance_uF": "Capacitance (uF)", "ESR_ohm": "ESR (ohm)",
     "Leakage_uA": "Leakage Current (uA)", "Case_Expansion_um": "Case Expansion (um)",
     "H2_Generated_mL_STP": "H2 Generated (mL)", "Pressure_Abs_kPa": "Internal Pressure (kPa)",
+    "ESR_Test_Hz": "ESR Test Frequency (Hz)", "ESR_Test_Temp_C": "ESR Test Temperature (°C)",
     "Ambient_C": "Ambient Temperature (°C)", "Core_C": "Core Temperature (°C)",
     "Rated_Temp_C": "Rated Temperature (°C)", "Voltage_V": "Applied Voltage (V)", "Rated_V": "Rated Voltage (V)",
     "Ripple_A": "Applied Ripple (A)", "Rated_Ripple_A": "Rated Ripple (A)", "Ripple_Hz": "Operating Frequency (Hz)",
     "Rated_Life_h": "Rated Life (h)", "Actual_failure_h": "Actual Failure (h)",
 }
+MONITOR_TEMPLATE_HEADERS = {column: TEMPLATE_HEADERS[column] for column in (
+    "Cap_ID", "Hours", *SIGNALS, "Ambient_C", "Core_C", "Rated_Temp_C", "Voltage_V", "Rated_V", "Ripple_A",
+    "Rated_Ripple_A", "Ripple_Hz", "Rated_Life_h", "Actual_failure_h")}
+OUTCOME_HEADERS = {"Cap_ID": "Cap_ID", "Experiment_ID": "Experiment_ID", "Endpoint": "Endpoint",
+                   "Last_alive_h": "Last Alive (h)", "Failure_by_h": "Failure By (h)", "Failure_mode": "Failure Mode"}
+# Other accepted spellings of the outcome columns (compared ignoring case, spaces and punctuation).
+OUTCOME_ALIASES = {
+    "Cap_ID": ("Capacitor ID", "Cap ID"), "Experiment_ID": ("Experiment ID", "Experiment"), "Endpoint": (),
+    "Last_alive_h": ("Last alive", "Last working (h)", "Last working"),
+    "Failure_by_h": ("Failure by", "Failed by (h)", "Failed by"), "Failure_mode": (),
+}
+
+
+def _readable_csv(frame: pd.DataFrame, headers: dict[str, str]) -> str:
+    """A template as CSV with readable headers. It starts with a byte-order mark so Excel reads it as UTF-8 and
+    shows °C; whole numbers are written without '.0'."""
+    return "\ufeff" + frame.loc[:, list(headers)].rename(columns=headers).to_csv(index=False, float_format="%g")
+
+
+def measurement_template_csv() -> str:
+    """The Train The AI measurement template: the Monitor and Predict columns plus the ESR test conditions."""
+    return _readable_csv(TEMPLATE_READINGS, {column: TEMPLATE_HEADERS[column] for column in MEASUREMENT_TEMPLATE_COLUMNS})
 
 
 def monitor_template_csv() -> str:
-    """The Monitor and Predict template. It starts with a byte-order mark so Excel reads it as UTF-8 and shows °C."""
-    readings = TEMPLATE_READINGS.assign(Actual_failure_h="")
-    return "\ufeff" + readings.loc[:, list(MONITOR_TEMPLATE_HEADERS)].rename(
-        columns=MONITOR_TEMPLATE_HEADERS).to_csv(index=False, float_format="%g")
+    """The Monitor and Predict template."""
+    return _readable_csv(TEMPLATE_READINGS.assign(Actual_failure_h=""), MONITOR_TEMPLATE_HEADERS)
 
 
 def outcome_template_csv() -> str:
     """Three example outcomes: one that reached a limit, one that failed suddenly, one still working (blank
-    Failure_by_h and Failure_mode). Failure_mode is optional: limit or sudden (open circuit, short, vent)."""
-    return pd.DataFrame({
+    Failure By (h) and Failure Mode). Failure Mode is optional: limit or sudden (open circuit, short, vent)."""
+    return _readable_csv(pd.DataFrame({
         "Cap_ID": ["EXAMPLE-01", "EXAMPLE-02", "EXAMPLE-03"], "Experiment_ID": ["EXP-1"] * 3,
         "Endpoint": ["Capacitance loss of 20% or more"] * 3,
         "Last_alive_h": [1900, 1400, 2000], "Failure_by_h": [2000, 1500, ""], "Failure_mode": ["limit", "sudden", ""],
-    }).loc[:, [*OUTCOME_COLUMNS, *OPTIONAL_OUTCOME_COLUMNS]].to_csv(index=False)
+    }), OUTCOME_HEADERS)
 
 
 def read_outcomes(payload: bytes, time_unit: str = "hours") -> pd.DataFrame:
@@ -294,9 +312,17 @@ def read_outcomes(payload: bytes, time_unit: str = "hours") -> pd.DataFrame:
     Decimal commas in the two ages become decimal points, and ages in days, weeks or months are
     converted to hours. ``frame.attrs["notes"]`` lists every adjustment.
     """
-    from caplife.file_reader import _DECIMAL_COMMA, TIME_UNITS, read_table
+    from caplife.file_reader import _DECIMAL_COMMA, TIME_UNITS, _key, read_table
     frame, notes = read_table(payload)
     frame.columns = [str(column).strip() for column in frame.columns]
+    lookup = {_key(name): column for column in OUTCOME_HEADERS
+              for name in (column, OUTCOME_HEADERS[column], *OUTCOME_ALIASES[column])}
+    mapping = {}
+    for column in frame.columns:
+        target = lookup.get(_key(column))
+        if target is not None and target not in mapping.values():
+            mapping[column] = target
+    frame = frame.rename(columns=mapping)
     for column in ("Last_alive_h", "Failure_by_h"):
         if column not in frame:
             continue
@@ -587,7 +613,7 @@ def check_inputs(measurements: pd.DataFrame, outcomes: pd.DataFrame) -> tuple[pd
     missing = [column for column in OUTCOME_COLUMNS if column not in outcomes.columns]
     if missing or outcomes.empty:
         raise RealDataValidationError("The outcome file needs one row per capacitor with columns "
-                                      + ", ".join(OUTCOME_COLUMNS) + ".")
+                                      + ", ".join(OUTCOME_HEADERS[column] for column in OUTCOME_COLUMNS) + ".")
     readings = validate_real_measurements(measurements)
     labels = _labels(outcomes)
     unknown = sorted(set(labels["Cap_ID"]) - set(readings["Cap_ID"]))
