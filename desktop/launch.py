@@ -41,7 +41,7 @@ def server_command(port: int) -> list[str]:
             "--server.address", "127.0.0.1", "--server.port", str(port), "--server.headless", "true",
             "--browser.gatherUsageStats", "false", "--server.fileWatcherType", "none",
             "--server.runOnSave", "false", "--global.developmentMode", "false",
-            "--client.toolbarMode", "minimal",  # no Deploy button or other links to websites
+            "--client.toolbarMode", "viewer",  # the menu (needed by the Dark mode switch) without Deploy
             "--server.maxUploadSize", str(desktop.DESKTOP_UPLOAD_MB)]
 
 
@@ -88,10 +88,15 @@ def open_window(url: str, data: Path, use_browser: bool = False) -> None:
     if browser is None:
         webbrowser.open(url)
         return
-    # Its own browser profile in the app's folder, so the window is separate from the user's browsing.
-    subprocess.Popen([browser, f"--app={url}", f"--user-data-dir={data / 'window'}", "--no-first-run",
-                      "--no-default-browser-check", "--window-size=1440,900"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.Popen(window_command(browser, url, data), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def window_command(browser: str, url: str, data: Path) -> list[str]:
+    """An app window (no address bar or tabs) with its own browser profile in the app's data folder, kept
+    private (InPrivate in Edge, incognito in Chrome) so the browser neither signs in nor syncs anything."""
+    private = "--inprivate" if "edge" in Path(browser).name.lower() else "--incognito"
+    return [browser, private, f"--app={url}", f"--user-data-dir={data / 'window'}", "--disable-sync",
+            "--no-first-run", "--no-default-browser-check", "--window-size=1440,900"]
 
 
 def message(text: str, error: bool = False) -> None:

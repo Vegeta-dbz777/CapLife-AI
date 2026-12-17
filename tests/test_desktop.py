@@ -103,9 +103,20 @@ def test_the_launcher_serves_only_this_computer_without_usage_statistics(tmp_pat
     assert flags["--browser.gatherUsageStats"] == "false"
     assert flags["--server.headless"] == "true"
     assert flags["--server.maxUploadSize"] == "100"
+    assert flags["--client.toolbarMode"] == "viewer"  # keeps the menu the Dark mode switch uses, hides Deploy
     env = launch.server_environment(tmp_path)
     assert env[desktop.DESKTOP_ENV] == "1" and env[desktop.DATA_DIR_ENV] == str(tmp_path)
     assert launch.running_port(tmp_path) is None  # nothing running yet
+
+
+def test_the_app_window_is_private_so_the_browser_neither_signs_in_nor_syncs(tmp_path):
+    launch = load_launcher()
+    edge = launch.window_command("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "http://x/", tmp_path)
+    chrome = launch.window_command("C:/Program Files/Google/Chrome/Application/chrome.exe", "http://x/", tmp_path)
+    assert "--inprivate" in edge and "--incognito" in chrome
+    for command in (edge, chrome):
+        assert "--app=http://x/" in command and "--disable-sync" in command
+        assert f"--user-data-dir={tmp_path / 'window'}" in command
 
 
 def test_the_desktop_app_has_no_sign_in_and_says_where_data_stays(on_desktop):
