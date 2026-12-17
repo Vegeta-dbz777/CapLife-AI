@@ -1,0 +1,80 @@
+# Install CapLife AI on this Windows computer: a private Python environment in the app folder (.venv), the
+# app's packages, and a "CapLife AI" shortcut on the desktop and in the Start menu.
+# Run "Install CapLife AI.bat" in this folder; it runs this script. Installing needs the internet once
+# (about 1 GB of packages). After that the app runs without it.
+$ErrorActionPreference = 'Stop'
+$App = Split-Path -Parent $PSScriptRoot
+$Venv = Join-Path $App '.venv'
+
+function Step($text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
+function Fail($text) { Write-Host ''; Write-Host $text -ForegroundColor Red; exit 1 }
+
+function Find-Python {
+    # Python 3.11 to 3.14 (3.12 preferred), through the Python launcher (py) or on PATH.
+    foreach ($version in '3.12', '3.11', '3.13', '3.14') {
+        try {
+            $exe = & py "-$version" -c "import sys; print(sys.executable)" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $exe) { return $exe.Trim() }
+        } catch {}
+    }
+    foreach ($name in 'python', 'python3') {
+        try {
+            $out = & $name -c "import sys; print((3, 11) <= sys.version_info[:2] <= (3, 14), sys.executable)" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $out -match '^True (.+)$') { return $Matches[1].Trim() }
+        } catch {}
+    }
+    return $null
+}
+
+Write-Host 'CapLife AI - desktop installation' -ForegroundColor Green
+Write-Host "App folder: $App"
+
+Step 'Looking for Python 3.11 to 3.14'
+$Python = Find-Python
+if (-not $Python) {
+    Fail ("Python 3.11 to 3.14 was not found.`n" +
+          "Install Python 3.12 from https://www.python.org/downloads/windows/ (tick 'Add python.exe to PATH'),`n" +
+          "or run:  winget install Python.Python.3.12`n" +
+          "Then run 'Install CapLife AI.bat' again.")
+}
+Write-Host "Using $Python"
+
+Step 'Creating the app''s own Python environment (.venv)'
+if (-not (Test-Path (Join-Path $Venv 'Scripts\python.exe'))) {
+    & $Python -m venv $Venv
+    if ($LASTEXITCODE -ne 0) { Fail 'Could not create the Python environment.' }
+}
+$VenvPython = Join-Path $Venv 'Scripts\python.exe'
+$VenvPythonW = Join-Path $Venv 'Scripts\pythonw.exe'
+
+Step 'Installing the app''s packages (this can take several minutes)'
+& $VenvPython -m pip install --upgrade pip
+if ($LASTEXITCODE -ne 0) { Fail 'Could not update pip. Check the internet connection and try again.' }
+& $VenvPython -m pip install -r (Join-Path $App 'requirements.txt')
+if ($LASTEXITCODE -ne 0) { Fail 'Could not install the packages. Check the internet connection and try again.' }
+
+Step 'Checking the app'
+Push-Location $App
+& $VenvPython -c "import streamlit, torch, caplife.six_rul, caplife.rul_workflow; print('OK')"
+$ok = $LASTEXITCODE -eq 0
+Pop-Location
+if (-not $ok) { Fail 'The packages were installed, but the app could not be loaded.' }
+
+Step 'Creating shortcuts'
+$Shell = New-Object -ComObject WScript.Shell
+$Places = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))
+foreach ($place in $Places) {
+    if (-not $place) { continue }
+    $link = $Shell.CreateShortcut((Join-Path $place 'CapLife AI.lnk'))
+    $link.TargetPath = $VenvPythonW
+    $link.Arguments = '"' + (Join-Path $App 'desktop\launch.py') + '"'
+    $link.WorkingDirectory = $App
+    $link.IconLocation = (Join-Path $App 'desktop\caplife.ico') + ',0'
+    $link.Description = 'CapLife AI: capacitor health and remaining life. Runs on this computer only.'
+    $link.Save()
+    Write-Host "Shortcut: $(Join-Path $place 'CapLife AI.lnk')"
+}
+
+Write-Host ''
+Write-Host 'CapLife AI is installed.' -ForegroundColor Green
+Write-Host 'Double-click "CapLife AI" on the desktop to start it. It runs on this computer only.'

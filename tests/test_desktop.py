@@ -1,0 +1,153 @@
+"""The desktop version: no sign-in, saving to a file on this computer, bigger uploads, and the launcher."""
+import importlib.util
+from pathlib import Path
+import socket
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+import caplife.accounts as accounts
+from caplife import desktop
+from caplife.six_rul import example_fleet
+from caplife.storage import DatasetStore
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = str(ROOT / "app.py")
+WORKSPACE_KEY = "caplife_workflow_v07"
+
+
+@pytest.fixture()
+def on_desktop(tmp_path, monkeypatch):
+    monkeypatch.setenv(desktop.DESKTOP_ENV, "1")
+    monkeypatch.setenv(desktop.DATA_DIR_ENV, str(tmp_path / "data"))
+    monkeypatch.setattr(desktop, "start_watchdog", lambda: None)
+    accounts._open_store.clear()
+    accounts._load_cached.clear()
+    yield tmp_path / "data"
+    accounts._open_store.clear()
+    accounts._load_cached.clear()
+
+
+def load_launcher():
+    spec = importlib.util.spec_from_file_location("caplife_launch", ROOT / "desktop" / "launch.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_desktop_mode_is_off_unless_the_launcher_turns_it_on(monkeypatch):
+    monkeypatch.delenv(desktop.DESKTOP_ENV, raising=False)
+    assert not desktop.is_desktop()
+    assert desktop.upload_limit_mb() == 8
+    assert desktop.saved_where() == "to your account"
+    monkeypatch.setenv(desktop.DESKTOP_ENV, "1")
+    assert desktop.is_desktop()
+    assert desktop.upload_limit_mb() == 100
+    assert desktop.saved_where() == "on this computer"
+    assert "this computer only" in desktop.upload_note()
+
+
+def test_saved_data_goes_to_a_file_in_the_chosen_folder(on_desktop):
+    assert desktop.data_dir() == on_desktop and on_desktop.is_dir()
+    assert desktop.database_path() == on_desktop / "caplife.db"
+    assert desktop.database_url() == "sqlite:///" + (on_desktop / "caplife.db").as_posix()
+    assert accounts.storage_url() == desktop.database_url()
+    assert accounts.current_user() == desktop.LOCAL_USER
+
+
+def test_the_default_folder_is_the_users_application_data_folder(monkeypatch):
+    monkeypatch.delenv(desktop.DATA_DIR_ENV, raising=False)
+    monkeypatch.setattr(desktop.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", "C:/Users/me/AppData/Local")
+    assert desktop.default_data_dir() == Path("C:/Users/me/AppData/Local") / "CapLife AI"
+
+
+def test_saving_allows_bigger_files_on_the_desktop(tmp_path, monkeypatch):
+    store = DatasetStore(f"sqlite:///{tmp_path / 'store.db'}")
+    big = {"data.csv": b"x" * (20 * 1024 * 1024)}
+    monkeypatch.delenv(desktop.DESKTOP_ENV, raising=False)
+    with pytest.raises(ValueError, match="8 MB"):
+        store.save("local", "six_parameter", "big", big)
+    monkeypatch.setenv(desktop.DESKTOP_ENV, "1")
+    dataset = store.save("local", "six_parameter", "big", big)
+    assert store.load("local", dataset) == big
+    with pytest.raises(ValueError, match="100 MB"):
+        store.save("local", "six_parameter", "huge", {"data.csv": b"x" * (101 * 1024 * 1024)})
+
+
+def test_the_watchdog_waits_for_the_window_and_stops_after_it_closes():
+    idle, seen, stop = desktop.should_stop(0, 0, False)  # still starting: never stop
+    assert (idle, seen, stop) == (0, False, False)
+    idle, seen, stop = desktop.should_stop(idle, 1, seen)  # the window connects
+    assert (idle, seen, stop) == (0, True, False)
+    for check in range(1, desktop.IDLE_CHECKS):
+        idle, seen, stop = desktop.should_stop(idle, 0, seen)
+        assert (idle, stop) == (check, False)
+    idle, seen, stop = desktop.should_stop(idle, 1, seen)  # a reload reconnects in time
+    assert (idle, stop) == (0, False)
+    for _ in range(desktop.IDLE_CHECKS):
+        idle, seen, stop = desktop.should_stop(idle, 0, seen)
+    assert stop
+
+
+def test_the_launcher_serves_only_this_computer_without_usage_statistics(tmp_path):
+    launch = load_launcher()
+    port = launch.free_port()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", port))  # the port is free
+    command = launch.server_command(port)
+    flags = dict(zip(command[5::2], command[6::2]))
+    assert command[1:4] == ["-m", "streamlit", "run"] and command[4] == str(ROOT / "app.py")
+    assert flags["--server.address"] == "127.0.0.1"
+    assert flags["--server.port"] == str(port)
+    assert flags["--browser.gatherUsageStats"] == "false"
+    assert flags["--server.headless"] == "true"
+    assert flags["--server.maxUploadSize"] == "100"
+    env = launch.server_environment(tmp_path)
+    assert env[desktop.DESKTOP_ENV] == "1" and env[desktop.DATA_DIR_ENV] == str(tmp_path)
+    assert launch.running_port(tmp_path) is None  # nothing running yet
+
+
+def test_the_desktop_app_has_no_sign_in_and_says_where_data_stays(on_desktop):
+    app = AppTest.from_file(APP, default_timeout=120)
+    app.run()
+    assert not app.exception, app.exception
+    assert not app.get("button") or all("Sign in" not in b.label for b in app.get("button"))
+    assert any("Desktop version" in c.value for c in app.sidebar.caption)
+    app.sidebar.radio(key=WORKSPACE_KEY).set_value("My saved datasets").run()
+    assert not app.exception, app.exception
+    assert any("No datasets saved yet" in i.value for i in app.info)
+    measurements, _ = example_fleet()
+    app.get("file_uploader")[0].upload("bench.csv", measurements.to_csv(index=False).encode(), "text/csv").run()
+    app.button(key="caplife_mydata_upload_save").click().run()
+    assert not app.exception, app.exception
+    assert (on_desktop / "caplife.db").is_file()
+    saved = DatasetStore(desktop.database_url()).list(desktop.LOCAL_USER["id"])
+    assert saved["name"].tolist() == ["bench"]
+
+
+def test_the_desktop_privacy_page_names_the_file_on_this_computer(on_desktop):
+    app = AppTest.from_file(APP, default_timeout=120)
+    app.query_params["page"] = "privacy"
+    app.run()
+    assert not app.exception, app.exception
+    text = " ".join(m.value for m in app.markdown)
+    assert "desktop version" in text and str(on_desktop / "caplife.db") in text
+    assert "Google" not in text
+
+
+def test_the_desktop_zip_holds_the_app_and_the_installer_but_no_secrets(tmp_path):
+    import zipfile
+    spec = importlib.util.spec_from_file_location("caplife_build_zip", ROOT / "desktop" / "build_zip.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    archive = zipfile.ZipFile(module.build(tmp_path / "desktop.zip"))
+    names = set(archive.namelist())
+    top = "CapLife AI/"
+    for needed in ("Install CapLife AI.bat", "HOW TO INSTALL.txt", "app.py", "requirements.txt",
+                   ".streamlit/config.toml", "desktop/launch.py", "desktop/install.ps1", "caplife/desktop.py",
+                   "artifacts/six_rul/model.pt", "static/fonts/inter-latin-wght-normal.woff2"):
+        assert top + needed in names
+    assert not any("secrets.toml" in n or "__pycache__" in n or n.endswith(".db") for n in names)
+    assert b"\r\n" in archive.read(top + "Install CapLife AI.bat")
+    assert b"desktop\\install.ps1" in archive.read(top + "Install CapLife AI.bat")

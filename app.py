@@ -26,6 +26,7 @@ def _forget_outdated_caplife_modules() -> None:
 
 _forget_outdated_caplife_modules()
 
+from caplife import desktop
 from caplife.accounts import account_bar, render_my_data
 
 
@@ -54,9 +55,12 @@ st.html(ASSETS / "hide-repo-buttons.html", unsafe_allow_javascript=True)
 st.html(ASSETS / "hide-profile-badge.html", unsafe_allow_javascript=True)
 st.html(ASSETS / "table-scroll-hint.html", unsafe_allow_javascript=True)
 
+if desktop.is_desktop():
+    desktop.start_watchdog()  # the server stops once its window is closed
+
 if st.query_params.get("page") == "privacy":
     from caplife.privacy import render as render_privacy
-    render_privacy(PUBLIC_APP_URL)
+    render_privacy("/" if desktop.is_desktop() else PUBLIC_APP_URL, desktop=desktop.is_desktop())
     st.stop()
 
 
@@ -89,7 +93,11 @@ with st.sidebar:
         st.html((ASSETS / "close-sidebar-on-phone.html").read_text(encoding="utf-8")
                 .replace("VISIT", str(st.session_state["caplife_page_visit"])), unsafe_allow_javascript=True)
     st.divider()
-    st.markdown(f"[Privacy]({PUBLIC_APP_URL}?page=privacy)")
+    if desktop.is_desktop():
+        st.caption(":material/computer: Desktop version: everything stays on this computer.")
+        st.markdown("[Privacy](/?page=privacy)")
+    else:
+        st.markdown(f"[Privacy]({PUBLIC_APP_URL}?page=privacy)")
 
 account_bar(lambda: _open(MY_DATA_WORKFLOW))
 
