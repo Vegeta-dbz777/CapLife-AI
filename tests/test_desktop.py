@@ -109,14 +109,26 @@ def test_the_launcher_serves_only_this_computer_without_usage_statistics(tmp_pat
     assert launch.running_port(tmp_path) is None  # nothing running yet
 
 
-def test_the_app_window_is_private_so_the_browser_neither_signs_in_nor_syncs(tmp_path):
+def test_the_app_window_neither_signs_in_nor_syncs_and_is_titled_by_the_app(tmp_path):
     launch = load_launcher()
     edge = launch.window_command("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "http://x/", tmp_path)
     chrome = launch.window_command("C:/Program Files/Google/Chrome/Application/chrome.exe", "http://x/", tmp_path)
-    assert "--inprivate" in edge and "--incognito" in chrome
     for command in (edge, chrome):
         assert "--app=http://x/" in command and "--disable-sync" in command
         assert f"--user-data-dir={tmp_path / 'window'}" in command
+        assert "--inprivate" not in command and "--incognito" not in command  # Edge would add [InPrivate] to the title
+    # Sign-in is off in the window's own profile, keeping what the browser saved there.
+    import json
+    preferences = tmp_path / "window" / "Default" / "Preferences"
+    launch.keep_window_signed_out(tmp_path / "window")
+    assert json.loads(preferences.read_text())["signin"] == {"allowed": False, "allowed_on_next_startup": False}
+    preferences.write_text(json.dumps({"signin": {"allowed": True}, "kept": 1}))
+    launch.keep_window_signed_out(tmp_path / "window")
+    saved = json.loads(preferences.read_text())
+    assert saved["signin"]["allowed"] is False and saved["kept"] == 1
+    preferences.write_text("not json")
+    launch.keep_window_signed_out(tmp_path / "window")  # a damaged file is left alone, the window still opens
+    assert preferences.read_text() == "not json"
 
 
 def test_the_desktop_app_has_no_sign_in_and_says_where_data_stays(on_desktop):
@@ -176,10 +188,88 @@ def test_install_lists_the_app_in_installed_apps_and_uninstall_removes_it():
     assert "Remove-Item $UninstallKey" in uninstall
 
 
-def test_install_offers_to_install_python_when_none_is_found():
+def test_uninstall_stops_the_app_and_says_while_it_removes_the_environment():
+    uninstall = (ROOT / "desktop" / "uninstall.ps1").read_text(encoding="ascii")
+    # The server's process from running.json, only if it is the app's own Python.
+    assert "'running.json'" in uninstall and "taskkill.exe /PID $server.Id /T /F" in uninstall
+    assert "$server.Path.StartsWith($Venv" in uninstall
+    # And the app's window: only the browser started with the app's own profile folder.
+    assert "$WindowProfile = '--user-data-dir=' + (Join-Path $Data 'window')" in uninstall
+    assert f"--user-data-dir={Path('data') / 'window'}" in load_launcher().window_command("msedge.exe", "u", Path("data"))
+    said = uninstall.index("This takes a minute or two")
+    assert said < uninstall.index("rd /s /q") < uninstall.index("Remove-Item $UninstallKey")
+
+
+def test_uninstall_asks_nothing_and_deletes_the_saved_data():
+    uninstall = (ROOT / "desktop" / "uninstall.ps1").read_text(encoding="ascii")
+    assert "Read-Host" not in uninstall
+    assert "try { Remove-Item $Data -Recurse -Force;" in uninstall
+    assert "$Data = Join-Path $env:LOCALAPPDATA 'CapLife AI'" in uninstall  # the folder desktop.data_dir() uses
+
+
+def test_uninstall_removes_only_the_zips_own_files_from_the_app_folder(tmp_path):
+    import re
+    import zipfile
+    spec = importlib.util.spec_from_file_location("caplife_build_zip", ROOT / "desktop" / "build_zip.py")
+    build_zip = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_zip)
+    uninstall = (ROOT / "desktop" / "uninstall.ps1").read_text(encoding="ascii")
+    listed = re.search(r"\$AppItems = @\((.+?)\)", uninstall, re.S).group(1)
+    items = set(re.findall(r"'([^']+)'", listed))
+    archive = build_zip.build(tmp_path / "app.zip")
+    top = {name.split("/")[1] for name in zipfile.ZipFile(archive).namelist()}
+    assert top <= items and items - top == {".venv", "__pycache__"}
+    # Never in a git checkout; the folder itself only once it is empty; after this window has closed.
+    assert "-not (Test-Path (Join-Path $App '.git'))" in uninstall
+    assert "if (-not (Get-ChildItem -LiteralPath `$app -Force))" in uninstall
+    assert "Wait-Process -Id" in uninstall and "-WorkingDirectory $env:TEMP" in uninstall
+
+
+def test_install_installs_python_when_none_is_found():
     install = (ROOT / "desktop" / "install.ps1").read_text(encoding="ascii")
     assert "function Install-Python" in install and "'Python.Python.3.12'" in install
     assert "--scope user" in install  # no administrator rights needed
+    # Without winget (or if it fails), Python's own installer, quietly and for this user only.
+    assert "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe" in install
+    assert "'/quiet', 'InstallAllUsers=0'" in install
+    # Nothing to type: the installer never stops to ask.
+    assert "Read-Host" not in install
     # Found again right after installing, even though this window's PATH predates the install.
     assert "Programs\\Python" in install
     assert install.index("Install-Python\n    $Python = Find-Python") < install.index("Fail (\"Python 3.11 to 3.14 was not found")
+
+
+def test_install_checks_for_the_visual_cpp_runtime_pytorch_needs():
+    install = (ROOT / "desktop" / "install.ps1").read_text(encoding="ascii")
+    assert "https://aka.ms/vs/17/release/vc_redist.x64.exe" in install  # Microsoft's own installer
+    # Every runtime file the PyTorch Windows libraries import, including the newer threads and atomic_wait files.
+    for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll", "msvcp140.dll",
+                "msvcp140_atomic_wait.dll"):
+        assert dll in install
+    assert "[version]'14.40'" in install
+    # Checked (and offered) before the packages are installed, and named if the final check fails.
+    assert install.index("Step 'Checking the Microsoft Visual C++ runtime'") < install.index("pip install -r")
+    assert "Microsoft Visual C++ runtime is missing" in install
+
+
+def test_the_diagnosis_reads_which_libraries_a_windows_file_needs(tmp_path):
+    spec = importlib.util.spec_from_file_location("caplife_diagnose", ROOT / "desktop" / "diagnose.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    # A minimal 64-bit Windows library whose import table names two DLLs.
+    import struct
+    data = bytearray(0x400)
+    struct.pack_into("<I", data, 0x3C, 0x80)                     # where the PE header starts
+    data[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HH", data, 0x84, 0x8664, 1)                # machine, one section
+    struct.pack_into("<H", data, 0x94, 240)                       # optional header size
+    struct.pack_into("<H", data, 0x98, 0x20B)                     # 64-bit optional header
+    struct.pack_into("<I", data, 0x98 + 112 + 8, 0x1000)          # import table at RVA 0x1000
+    struct.pack_into("<IIII", data, 0x98 + 240 + 8, 0x200, 0x1000, 0x200, 0x200)  # section: RVA 0x1000 -> file 0x200
+    for index, name_rva in enumerate((0x1080, 0x10A0)):
+        struct.pack_into("<I", data, 0x200 + 20 * index + 12, name_rva)
+    data[0x280:0x280 + 13] = b"msvcp140.dll\0"
+    data[0x2A0:0x2A0 + 25] = b"vcruntime140_threads.dll\0"
+    library = tmp_path / "example.dll"
+    library.write_bytes(bytes(data))
+    assert module.pe_imports(library) == ["msvcp140.dll", "vcruntime140_threads.dll"]

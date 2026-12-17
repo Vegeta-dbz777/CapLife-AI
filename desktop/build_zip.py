@@ -50,7 +50,7 @@ def build(output: Path) -> Path:
         archive.writestr(f"{TOP}/HOW TO INSTALL.txt", to_crlf(guide))
         for path in app_files():
             content = path.read_bytes()
-            if path.suffix == ".ps1":  # Windows PowerShell reads these best with Windows line endings
+            if path.suffix in (".ps1", ".bat"):  # Windows reads these best with Windows line endings
                 content = to_crlf(content)
             archive.writestr(f"{TOP}/{path.relative_to(ROOT).as_posix()}", content)
     return output

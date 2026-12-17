@@ -12,9 +12,12 @@ The internet is needed once, to install the app's packages (about 1 GB). After t
    `C:\Users\<name>\CapLife AI`. The installer puts about 1 GB of packages inside this folder.
 2. Double-click **Install CapLife AI.bat** in that folder. A black window shows the steps; it takes 5 to 15
    minutes. When it says *CapLife AI is installed*, press a key to close it.
-   - CapLife AI needs **Python** (3.11 to 3.14). If the computer has none, the installer asks
-     *Install Python 3.12 now?*: press **Enter** and it installs Python, then carries on.
-   - If that is not possible (for example on a managed company computer), install **Python 3.12** from
+   - Nothing needs typing: anything missing is downloaded and installed on its own.
+     - **Python** (3.11 to 3.14): if the computer has none, the installer installs Python 3.12.
+     - The **Microsoft Visual C++ runtime** the app's AI engine needs: if it is missing or too old, the
+       installer installs Microsoft's latest. Windows then asks *Do you want to allow this app to make
+       changes to your device?*: click **Yes**. This is the only click, and Windows requires it.
+   - If Python cannot be installed (for example on a managed company computer), install **Python 3.12** from
      <https://www.python.org/downloads/windows/>, tick **Add python.exe to PATH** in its first screen,
      and run **Install CapLife AI.bat** again.
 3. A **CapLife AI** shortcut is now on the desktop and in the Start menu, and CapLife AI is listed in
@@ -48,10 +51,11 @@ because the app, its model and its fonts are all on the computer.
 
 ## Uninstall
 
-Close the app, then open **Settings > Apps > Installed apps**, find **CapLife AI** and click
-**Uninstall** (or double-click **Uninstall CapLife AI.bat**). It removes the shortcuts and the packages.
-It asks before deleting the saved datasets and models; type `YES` only to delete them too. Then delete the
-app folder.
+Open **Settings > Apps > Installed apps**, find **CapLife AI** and click **Uninstall** (or double-click
+**Uninstall CapLife AI.bat**). It closes the app if it is open and removes the shortcuts and the packages.
+It also deletes the saved datasets and trained models, without asking, so download any you want to keep
+from **My Data** first. When its window closes, the app folder is removed as well (any files of your own in
+it are kept).
 
 ## Problems
 
@@ -59,6 +63,8 @@ app folder.
 | --- | --- |
 | *Python 3.11 to 3.14 was not found* | Install Python 3.12 (step 1), then run the installer again. |
 | *Could not install the packages* | Check the internet connection. A company network may block downloads: try another network. |
+| *Microsoft Visual C++ runtime is missing* | Install it from <https://aka.ms/vs/17/release/vc_redist.x64.exe> (click **Install**), then run the installer again. |
+| *The packages were installed, but the app could not be loaded* | Double-click **Diagnose CapLife AI.bat** in the `desktop` folder and send the report it shows (also saved as `%LOCALAPPDATA%\CapLife AI\diagnose.txt`). |
 | *CapLife AI could not start* | Open `%LOCALAPPDATA%\CapLife AI\server.log` and send it to the developer. |
 | The window does not open | Start the app again, or open the address shown in `server.log` in a browser. |
 
