@@ -14,7 +14,8 @@ The internet is needed once, to install the app's packages (about 1 GB). After t
    `C:\Users\<name>\CapLife AI`. The installer puts about 1 GB of packages inside this folder.
 3. Double-click **Install CapLife AI.bat** in that folder. A black window shows the steps; it takes 5 to 15
    minutes. When it says *CapLife AI is installed*, press a key to close it.
-4. A **CapLife AI** shortcut is now on the desktop and in the Start menu.
+4. A **CapLife AI** shortcut is now on the desktop and in the Start menu, and CapLife AI is listed in
+   **Settings > Apps > Installed apps**.
 
 If Windows shows *Windows protected your PC*, click **More info**, then **Run anyway**.
 
@@ -44,7 +45,8 @@ because the app, its model and its fonts are all on the computer.
 
 ## Uninstall
 
-Close the app, then double-click **Uninstall CapLife AI.bat**. It removes the shortcuts and the packages.
+Close the app, then open **Settings > Apps > Installed apps**, find **CapLife AI** and click
+**Uninstall** (or double-click **Uninstall CapLife AI.bat**). It removes the shortcuts and the packages.
 It asks before deleting the saved datasets and models; type `YES` only to delete them too. Then delete the
 app folder.
 

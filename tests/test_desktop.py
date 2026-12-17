@@ -162,3 +162,15 @@ def test_the_desktop_zip_holds_the_app_and_the_installer_but_no_secrets(tmp_path
     assert not any("secrets.toml" in n or "__pycache__" in n or n.endswith(".db") for n in names)
     assert b"\r\n" in archive.read(top + "Install CapLife AI.bat")
     assert b"desktop\\install.ps1" in archive.read(top + "Install CapLife AI.bat")
+
+
+def test_install_lists_the_app_in_installed_apps_and_uninstall_removes_it():
+    import re
+    install = (ROOT / "desktop" / "install.ps1").read_text(encoding="ascii")
+    uninstall = (ROOT / "desktop" / "uninstall.ps1").read_text(encoding="ascii")
+    key = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CapLifeAI"
+    assert re.search(r"\$UninstallKey = '(.+)'", install).group(1) == key
+    assert re.search(r"\$UninstallKey = '(.+)'", uninstall).group(1) == key
+    for value in ("DisplayName", "DisplayIcon", "UninstallString", "InstallLocation", "EstimatedSize"):
+        assert value in install
+    assert "Remove-Item $UninstallKey" in uninstall
