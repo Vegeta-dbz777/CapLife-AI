@@ -46,7 +46,8 @@ MAIN_KEY = "caplife_workflow_v07"
 SLUGS = {MONITOR_WORKFLOW: "monitor", TRAIN_WORKFLOW: "train", MY_DATA_WORKFLOW: "my-data"}  # in the web address
 
 st.set_page_config(
-    page_title="CapLife AI | Capacitor health and remaining life",
+    # On the desktop the page title is the window's title, so just the name.
+    page_title="CapLife AI" if desktop.is_desktop() else "CapLife AI | Capacitor health and remaining life",
     page_icon="⚡",
     layout="wide",
 )

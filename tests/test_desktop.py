@@ -109,14 +109,26 @@ def test_the_launcher_serves_only_this_computer_without_usage_statistics(tmp_pat
     assert launch.running_port(tmp_path) is None  # nothing running yet
 
 
-def test_the_app_window_is_private_so_the_browser_neither_signs_in_nor_syncs(tmp_path):
+def test_the_app_window_neither_signs_in_nor_syncs_and_is_titled_by_the_app(tmp_path):
     launch = load_launcher()
     edge = launch.window_command("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "http://x/", tmp_path)
     chrome = launch.window_command("C:/Program Files/Google/Chrome/Application/chrome.exe", "http://x/", tmp_path)
-    assert "--inprivate" in edge and "--incognito" in chrome
     for command in (edge, chrome):
         assert "--app=http://x/" in command and "--disable-sync" in command
         assert f"--user-data-dir={tmp_path / 'window'}" in command
+        assert "--inprivate" not in command and "--incognito" not in command  # Edge would add [InPrivate] to the title
+    # Sign-in is off in the window's own profile, keeping what the browser saved there.
+    import json
+    preferences = tmp_path / "window" / "Default" / "Preferences"
+    launch.keep_window_signed_out(tmp_path / "window")
+    assert json.loads(preferences.read_text())["signin"] == {"allowed": False, "allowed_on_next_startup": False}
+    preferences.write_text(json.dumps({"signin": {"allowed": True}, "kept": 1}))
+    launch.keep_window_signed_out(tmp_path / "window")
+    saved = json.loads(preferences.read_text())
+    assert saved["signin"]["allowed"] is False and saved["kept"] == 1
+    preferences.write_text("not json")
+    launch.keep_window_signed_out(tmp_path / "window")  # a damaged file is left alone, the window still opens
+    assert preferences.read_text() == "not json"
 
 
 def test_the_desktop_app_has_no_sign_in_and_says_where_data_stays(on_desktop):

@@ -88,15 +88,35 @@ def open_window(url: str, data: Path, use_browser: bool = False) -> None:
     if browser is None:
         webbrowser.open(url)
         return
+    keep_window_signed_out(data / "window")
     subprocess.Popen(window_command(browser, url, data), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def window_command(browser: str, url: str, data: Path) -> list[str]:
-    """An app window (no address bar or tabs) with its own browser profile in the app's data folder, kept
-    private (InPrivate in Edge, incognito in Chrome) so the browser neither signs in nor syncs anything."""
-    private = "--inprivate" if "edge" in Path(browser).name.lower() else "--incognito"
-    return [browser, private, f"--app={url}", f"--user-data-dir={data / 'window'}", "--disable-sync",
+    """An app window (no address bar or tabs) with its own browser profile in the app's data folder, with sync
+    off. Not InPrivate or incognito, which Edge would add to the window's title."""
+    return [browser, f"--app={url}", f"--user-data-dir={data / 'window'}", "--disable-sync",
             "--no-first-run", "--no-default-browser-check", "--window-size=1440,900"]
+
+
+def keep_window_signed_out(profile: Path) -> None:
+    """Turn browser sign-in off in the app window's own profile, so Edge does not sign it in with the Windows
+    account (and then offer to sync). Only this profile changes: the person's own browser is untouched."""
+    preferences = profile / "Default" / "Preferences"
+    try:
+        settings = json.loads(preferences.read_text(encoding="utf-8")) if preferences.is_file() else {}
+        if not isinstance(settings, dict):
+            return
+        signin = settings.setdefault("signin", {})
+        if signin.get("allowed") is False and signin.get("allowed_on_next_startup") is False:
+            return
+        # The browser copies "allowed_on_next_startup" into "allowed" each time it starts, so set both.
+        signin.update({"allowed": False, "allowed_on_next_startup": False})
+        settings.setdefault("browser", {})["has_seen_welcome_page"] = True
+        preferences.parent.mkdir(parents=True, exist_ok=True)
+        preferences.write_text(json.dumps(settings), encoding="utf-8")
+    except (OSError, ValueError, AttributeError):
+        pass  # the window still opens; only the sign-in setting is skipped
 
 
 def message(text: str, error: bool = False) -> None:
