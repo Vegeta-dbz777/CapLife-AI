@@ -200,6 +200,13 @@ def test_uninstall_stops_the_app_and_says_while_it_removes_the_environment():
     assert said < uninstall.index("rd /s /q") < uninstall.index("Remove-Item $UninstallKey")
 
 
+def test_uninstall_asks_nothing_and_deletes_the_saved_data():
+    uninstall = (ROOT / "desktop" / "uninstall.ps1").read_text(encoding="ascii")
+    assert "Read-Host" not in uninstall
+    assert "try { Remove-Item $Data -Recurse -Force;" in uninstall
+    assert "$Data = Join-Path $env:LOCALAPPDATA 'CapLife AI'" in uninstall  # the folder desktop.data_dir() uses
+
+
 def test_uninstall_removes_only_the_zips_own_files_from_the_app_folder(tmp_path):
     import re
     import zipfile

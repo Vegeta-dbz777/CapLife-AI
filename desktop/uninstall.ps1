@@ -1,6 +1,6 @@
-# Remove CapLife AI's shortcuts and its Python environment (.venv). Saved datasets and models are kept unless
-# you choose to delete them too. "Uninstall CapLife AI.bat" runs this script, and so does Uninstall in
-# Settings > Apps > Installed apps.
+# Remove CapLife AI from this computer: its shortcuts, its Python environment (.venv), the saved datasets and
+# models, and the app folder. Nothing is asked. "Uninstall CapLife AI.bat" runs this script, and so does
+# Uninstall in Settings > Apps > Installed apps.
 $ErrorActionPreference = 'Stop'
 $App = Split-Path -Parent $PSScriptRoot
 $Data = Join-Path $env:LOCALAPPDATA 'CapLife AI'
@@ -48,13 +48,10 @@ if (Test-Path $Venv) {
 }
 if (Test-Path $UninstallKey) { Remove-Item $UninstallKey -Recurse -Force; Write-Host 'Removed CapLife AI from Installed apps' }
 
+# Saved datasets, trained models and the app window's settings: everything CapLife AI kept on this computer.
 if (Test-Path $Data) {
-    $answer = Read-Host "Also delete the saved datasets and models in '$Data'? Type YES to delete them"
-    if ($answer -ceq 'YES') {
-        try { Remove-Item $Data -Recurse -Force; Write-Host "Removed $Data" }
-        catch { Write-Host "Some saved files are in use and were kept. Delete '$Data' after a restart." -ForegroundColor Yellow }
-    }
-    else { Write-Host "Kept $Data" }
+    try { Remove-Item $Data -Recurse -Force; Write-Host "Removed the saved datasets and models in $Data" }
+    catch { Write-Host "Some saved files are in use and were kept. Delete '$Data' after a restart." -ForegroundColor Yellow }
 }
 # The app folder holds this script, so it is removed by a hidden helper once this window has closed. Only
 # the names the CapLife AI zip contains are removed (never a developer's git checkout), and the folder itself
