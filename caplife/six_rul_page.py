@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from caplife import desktop
 from caplife.wording import count
 from caplife.tables import table
 from caplife.chart_hover import (NO_TOOLTIP, hoverable as _hoverable, hoverable_rule as _hoverable_rule,
@@ -174,7 +175,7 @@ def _load() -> tuple[pd.DataFrame, str] | None:
     if st.session_state.get("caplife_six_source") not in (UPLOAD, SAVED):  # e.g. the example choice, now removed
         st.session_state.pop("caplife_six_source", None)
     source = st.radio("Data", (UPLOAD, SAVED), horizontal=True, key="caplife_six_source", persist_state="session",
-                      help="Upload a measurement file, or open one you saved to your account.")
+                      help=f"Upload a measurement file, or open one you saved {desktop.saved_where()}.")
     from caplife.rul_workflow import TEMPLATE_HELP, monitor_template_csv
     template = monitor_template_csv()
     if source == SAVED:
@@ -188,11 +189,11 @@ def _load() -> tuple[pd.DataFrame, str] | None:
                        help=TEMPLATE_HELP + " Actual Failure (h) is optional: for a capacitor that has already "
                                             "failed, the age it failed at, on its rows. The app then checks its "
                                             "prediction against it. Leave it blank otherwise.")
-    st.caption("Uploads are processed on the app server and are not stored unless you sign in and save them.")
+    st.caption(desktop.upload_note())
     if upload is None:
         return None
-    if upload.size > 8 * 1024 * 1024:
-        st.error(f"{upload.name} exceeds the 8 MB limit.")
+    if upload.size > desktop.upload_limit_bytes():
+        st.error(desktop.too_large_message(upload.name))
         return None
     return _parse(upload.getvalue(), upload.name, save=True)
 

@@ -17,6 +17,7 @@ import streamlit as st
 from caplife.wording import count
 from caplife.tables import table
 
+from caplife import desktop
 from caplife.versioning import code_version
 from caplife.storage import KINDS, MAX_MODELS_PER_USER, MODEL_KIND, DatasetStore, StorageError
 
@@ -62,6 +63,8 @@ def _login_provider() -> str | None:
 
 
 def storage_url() -> str | None:
+    if desktop.is_desktop():  # saved datasets and models stay in a file on this computer
+        return desktop.database_url()
     storage = _secret("storage")
     if storage is not None and storage.get("url"):
         return str(storage["url"])
@@ -87,7 +90,9 @@ def store() -> DatasetStore | None:
 
 
 def current_user() -> dict | None:
-    """The signed-in user's stable account ID, email and name, or None."""
+    """The signed-in user's stable account ID, email and name, or None (the desktop version: this computer)."""
+    if desktop.is_desktop():
+        return dict(desktop.LOCAL_USER)
     if not auth_configured() or not st.user.get("is_logged_in", False):
         return None
     subject = st.user.get("sub")
@@ -111,7 +116,7 @@ def account_bar(open_my_data=None) -> None:
 
     Signed out: a Sign in button. Signed in: an account menu with the email, My Data and Sign out.
     """
-    if not auth_configured():
+    if desktop.is_desktop() or not auth_configured():
         return
     user = current_user()
     # The control sits in the app's top bar (assets/interface.css), placed by a small script.
@@ -139,7 +144,7 @@ def save_controls(kind: str, files: dict[str, bytes], default_name: str, key: st
         if auth_configured() and current_user() is None and storage_url():
             st.caption("Sign in (top right) to save this dataset to your account.")
         return
-    with st.expander("Save this dataset to your account"):
+    with st.expander(f"Save this dataset {desktop.saved_where()}"):
         name = st.text_input("Name", value=default_name[:80], max_chars=80, key=f"{key}_name")
         if st.button("Save dataset", key=f"{key}_save"):
             try:
@@ -162,7 +167,8 @@ def save_model_controls(model, info: dict, default_name: str, key: str, worse_th
         return
     with st.container(border=True, key=f"{key}_box"):
         st.markdown("**Save this model**",
-                    help="Saved models are private to your account and listed in My Data, with how they did on "
+                    help=("Saved models are kept on this computer" if desktop.is_desktop() else "Saved models are private to "
+                          "your account") + " and listed in My Data, with how they did on "
                          f"their test. You can keep up to {MAX_MODELS_PER_USER}.")
         if worse_than_built_in:
             st.caption("On your test capacitors this model did worse than the built-in model (see the warning "
@@ -224,7 +230,7 @@ def saved_picker(kind: str, key: str) -> tuple[dict[str, bytes], str] | None:
         return None
     saved = data_store.list(user["id"], kind)
     if saved.empty:
-        st.info("You have no saved datasets of this kind yet. Upload one and save it to your account.")
+        st.info(f"You have no saved datasets of this kind yet. Upload one and save it {desktop.saved_where()}.")
         return None
     timezone = viewer_timezone()
     names = {int(row.id): row.name for row in saved.itertuples(index=False)}
@@ -260,8 +266,9 @@ def _upload_dataset(user: dict, data_store: DatasetStore) -> None:
     """Upload CSV or Excel files on My Data and save them, without going through a workspace."""
     round_ = st.session_state.setdefault("caplife_mydata_upload_round", 0)  # a new round empties the uploaders
     with st.container(border=True):
-        st.subheader("Upload a dataset", help="Files are checked the way their page reads them, then saved to your "
-                                              "account. Open them later from **My saved datasets** on that page.")
+        st.subheader("Upload a dataset", help="Files are checked the way their page reads them, then saved "
+                                              f"{desktop.saved_where()}. Open them later from **My saved datasets** "
+                                              "on that page.")
         kind = st.radio("For", list(KINDS), format_func=KINDS.get, horizontal=True, key="caplife_mydata_kind",
                         persist_state="session")
         types = ["csv", "xlsx"]
@@ -408,7 +415,10 @@ def render_my_data() -> None:
     if data_store is None:
         st.info("Saving is not set up on this deployment yet.")
         return
-    st.write(f"Datasets and trained models saved by **{user['email'] or user['name']}**. Only you can see them.")
+    if desktop.is_desktop():
+        st.write("Datasets and trained models saved on this computer.")
+    else:
+        st.write(f"Datasets and trained models saved by **{user['email'] or user['name']}**. Only you can see them.")
     everything = data_store.list(user["id"])
     saved = everything.loc[everything["kind"].isin(list(KINDS))]
     models = everything.loc[everything["kind"].eq(MODEL_KIND)]
@@ -433,11 +443,15 @@ def render_my_data() -> None:
         for row in models.itertuples(index=False):
             _model_row(user, row, timezone)
     with st.expander("Delete everything"):
-        st.write("Permanently remove every dataset and trained model saved to your account.")
+        st.write(f"Permanently remove every dataset and trained model saved {desktop.saved_where()}.")
         confirm = st.checkbox("I understand this cannot be undone", key="caplife_mydata_confirm")
         if st.button("Delete all my data", disabled=not confirm, key="caplife_mydata_delete_all"):
             removed = data_store.delete_all(user["id"])
             _load_cached.clear()
             st.success(f"Deleted {count(removed, 'saved item')}.")
-    st.caption("Datasets and models are stored in the database configured for this app, compressed and labelled "
-               "with your account ID. Signing out does not delete them; use the buttons above.")
+    if desktop.is_desktop():
+        st.caption(f"Datasets and models are stored compressed in `{desktop.database_path()}` on this computer. "
+                   "Nothing is sent over the internet.")
+    else:
+        st.caption("Datasets and models are stored in the database configured for this app, compressed and labelled "
+                   "with your account ID. Signing out does not delete them; use the buttons above.")

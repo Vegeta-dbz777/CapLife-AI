@@ -8,6 +8,7 @@ from collections import OrderedDict
 
 import altair as alt
 
+from caplife import desktop
 from caplife.wording import count
 from caplife.chart_hover import hoverable
 from caplife.six_rul_page import ZOOM_HELP, _show_zoomable
@@ -218,8 +219,8 @@ def _retrain_inputs() -> dict | None:
                                 ("outcomes", outcomes, merge_outcomes)):
         if upload is None:
             continue
-        if upload.size > 8 * 1024 * 1024:
-            st.error(f"{upload.name} exceeds the 8 MB limit.")
+        if upload.size > desktop.upload_limit_bytes():
+            st.error(desktop.too_large_message(upload.name))
             return None
         try:
             before = data[kind]
@@ -245,9 +246,9 @@ def _inputs() -> dict | None:
         st.session_state.pop("caplife_rul_source", None)
     source = st.radio("Data", (UPLOAD, SAVED, RETRAIN), horizontal=True, key="caplife_rul_source",
                       persist_state="session",
-                      help="Upload your measurement and outcome files, open ones you saved to your account, or train "
-                           "a saved model again: the data it was trained on, with newer readings and outcomes "
-                           "added.")
+                      help=f"Upload your measurement and outcome files, open ones you saved "
+                           f"{desktop.saved_where()}, or train a saved model again: the data it was trained on, "
+                           "with newer readings and outcomes added.")
     if source == RETRAIN:
         return _retrain_inputs()
     found = _plain_inputs(source)
@@ -274,12 +275,12 @@ def _plain_inputs(source: str) -> tuple[bytes, bytes, str] | None:
                                 "1,500 h; EXAMPLE-03 was still working at its last check, so Failure By (h) is left "
                                 "blank. Failure Mode is optional: limit or sudden. Replace them with one row per "
                                 "capacitor of your own.")
-    st.caption("Uploads are processed on the app server and are not stored unless you sign in and save them.")
+    st.caption(desktop.upload_note())
     if measurements is None or outcomes is None:
         return None
     for upload in (measurements, outcomes):
-        if upload.size > 8 * 1024 * 1024:
-            st.error(f"{upload.name} exceeds the 8 MB limit.")
+        if upload.size > desktop.upload_limit_bytes():
+            st.error(desktop.too_large_message(upload.name))
             return None
     save_controls("train_rul", {"measurements": measurements.getvalue(), "outcomes": outcomes.getvalue()},
                   measurements.name.rsplit(".", 1)[0], "caplife_rul")

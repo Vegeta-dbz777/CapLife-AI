@@ -18,12 +18,20 @@ from sqlalchemy import (
     select, update,
 )
 
+from caplife.desktop import upload_limit_bytes, upload_limit_mb
+
 MAX_DATASETS_PER_USER = 25
 MAX_MODELS_PER_USER = 10
-MAX_FILE_BYTES = 8 * 1024 * 1024
+MAX_FILE_BYTES = 8 * 1024 * 1024  # the public website's limit; the desktop version allows more (caplife.desktop)
 MAX_NAME_LENGTH = 80
 KINDS = {"six_parameter": "Monitor and Predict", "train_rul": "Train The AI"}  # the page each kind opens on
 MODEL_KIND = "trained_model"  # a model trained on Train The AI, kept beside the datasets
+
+
+def _check_sizes(files: dict[str, bytes]) -> None:
+    if not files or any(len(content) > upload_limit_bytes() for content in files.values()):
+        raise StorageError(f"Each saved file must be between 1 byte and {upload_limit_mb()} MB.")
+
 
 _metadata = MetaData()
 datasets = Table(
@@ -69,8 +77,7 @@ class DatasetStore:
         name = " ".join(name.split())[:MAX_NAME_LENGTH]
         if not name:
             raise StorageError("Give the model a name." if is_model else "Give the dataset a name.")
-        if not files or any(len(content) > MAX_FILE_BYTES for content in files.values()):
-            raise StorageError("Each saved file must be between 1 byte and 8 MB.")
+        _check_sizes(files)
         payload = gzip.compress(json.dumps({label: _encode(content) for label, content in files.items()}).encode())
         with self.engine.begin() as connection:
             # Models and datasets have their own allowances, so saving one never crowds out the other.
@@ -93,8 +100,7 @@ class DatasetStore:
         name = " ".join(name.split())[:MAX_NAME_LENGTH]
         if not name:
             raise StorageError("Give the model a name.")
-        if not files or any(len(content) > MAX_FILE_BYTES for content in files.values()):
-            raise StorageError("Each saved file must be between 1 byte and 8 MB.")
+        _check_sizes(files)
         payload = gzip.compress(json.dumps({label: _encode(content) for label, content in files.items()}).encode())
         with self.engine.begin() as connection:
             result = connection.execute(update(datasets).where(

@@ -338,6 +338,14 @@ adjustment; no reading is invented.
 The trained models are bundled in `artifacts/six_rul/`; you do not need to train
 anything to open the app.
 
+## Desktop version (offline, Windows)
+
+For data that must not leave a computer, the desktop version runs the same app in its own window with no
+sign-in and nothing sent over the internet; saved datasets and models stay in a file on that computer.
+`python desktop/build_zip.py` builds `CapLife_AI_Desktop.zip`; unzip it and double-click
+**Install CapLife AI.bat**, then use the **CapLife AI** desktop shortcut. See
+[desktop/README.md](desktop/README.md).
+
 ## Share the app through Streamlit Community Cloud
 
 1. Create a GitHub repository containing the project folder's **contents**,

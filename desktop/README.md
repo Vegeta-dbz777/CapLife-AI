@@ -1,0 +1,65 @@
+# CapLife AI desktop version (Windows)
+
+The desktop version is the same app as the website, running on one computer. It opens in its own window,
+needs no sign-in, and sends nothing over the internet: files are read and processed on the computer, and
+saved datasets and models stay in a file on it. It is meant for data that cannot be uploaded to a website.
+
+The internet is needed once, to install the app's packages (about 1 GB). After that the app works offline.
+
+## Install
+
+1. Install **Python 3.12** from <https://www.python.org/downloads/windows/>. In the first screen of the
+   installer, tick **Add python.exe to PATH**. (Python 3.11, 3.13 or 3.14 also work.)
+2. Unzip `CapLife_AI_Desktop.zip` into a folder that is **not** synced by OneDrive, for example
+   `C:\Users\<name>\CapLife AI`. The installer puts about 1 GB of packages inside this folder.
+3. Double-click **Install CapLife AI.bat** in that folder. A black window shows the steps; it takes 5 to 15
+   minutes. When it says *CapLife AI is installed*, press a key to close it.
+4. A **CapLife AI** shortcut is now on the desktop and in the Start menu.
+
+If Windows shows *Windows protected your PC*, click **More info**, then **Run anyway**.
+
+## Use
+
+- Double-click **CapLife AI** on the desktop. A small *Starting CapLife AI…* window appears, then the app
+  opens in its own window (Microsoft Edge or Google Chrome in app mode, or the default browser).
+  The first start can take up to a minute.
+- Close the app window when done. The app stops by itself about 30 seconds later.
+- Double-clicking the shortcut while the app is running opens another window on it.
+
+## Where things are kept
+
+| What | Where |
+| --- | --- |
+| Saved datasets and trained models | `%LOCALAPPDATA%\CapLife AI\caplife.db` |
+| Log of the last start (for problems) | `%LOCALAPPDATA%\CapLife AI\server.log` |
+| The app and its packages | the folder it was unzipped into |
+
+Saved items can be downloaded or deleted on the **My Data** page. To open the data folder, paste
+`%LOCALAPPDATA%\CapLife AI` into the address bar of File Explorer.
+
+## Offline check
+
+Turn off Wi-Fi (or unplug the network cable), start the app and use it as normal. Everything works,
+because the app, its model and its fonts are all on the computer.
+
+## Uninstall
+
+Close the app, then double-click **Uninstall CapLife AI.bat**. It removes the shortcuts and the packages.
+It asks before deleting the saved datasets and models; type `YES` only to delete them too. Then delete the
+app folder.
+
+## Problems
+
+| Problem | What to do |
+| --- | --- |
+| *Python 3.11 to 3.14 was not found* | Install Python 3.12 (step 1), then run the installer again. |
+| *Could not install the packages* | Check the internet connection. A company network may block downloads: try another network. |
+| *CapLife AI could not start* | Open `%LOCALAPPDATA%\CapLife AI\server.log` and send it to the developer. |
+| The window does not open | Start the app again, or open the address shown in `server.log` in a browser. |
+
+## How it works
+
+`launch.py` starts the app's server on this computer only (address 127.0.0.1, which other computers cannot
+reach) with usage statistics off and `CAPLIFE_DESKTOP=1` set. In that mode the app skips sign-in, saves to
+the SQLite file above, accepts uploads up to 100 MB, and stops once its windows are closed
+(`caplife/desktop.py`). Run `python desktop/build_zip.py` to build `CapLife_AI_Desktop.zip`.

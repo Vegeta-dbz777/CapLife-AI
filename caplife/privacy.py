@@ -7,10 +7,40 @@ LAST_UPDATED = "22 November 2026"
 REPOSITORY_URL = "https://github.com/Vegeta-dbz777/CapLife-AI"
 
 
-def render(app_url: str) -> None:
+DESKTOP_POLICY = """
+This is the **desktop version** of CapLife AI, a research prototype for monitoring aluminum electrolytic
+capacitor health and predicting remaining useful life. It runs entirely on this computer.
+
+### Your files stay on this computer
+
+The app runs on this computer and is shown in a window on it. Files you open are read and processed
+here, and nothing is sent over the internet: there is no sign-in, no online database and no usage
+statistics.
+
+### Saved datasets and models
+
+When you save a dataset or a trained model, it is kept in a file on this computer:
+
+`{path}`
+
+You can delete one item, or everything, at any time on the **My Data** page. Deleting the file above
+removes all of them.
+
+### Research use
+
+Results are produced by research models, including a neural network trained on simulated
+capacitors. They are not validated for maintenance or safety decisions.
+"""
+
+
+def render(app_url: str, desktop: bool = False) -> None:
     st.markdown(f"[← Back to CapLife AI]({app_url})")
     st.title("Privacy policy")
     st.caption(f"CapLife AI · last updated {LAST_UPDATED}")
+    if desktop:
+        from caplife.desktop import database_path
+        st.markdown(DESKTOP_POLICY.format(path=database_path()))
+        return
     st.markdown(f"""
 CapLife AI is a research prototype for monitoring aluminum electrolytic capacitor health and
 predicting remaining useful life. This page explains what the app does with your information.
