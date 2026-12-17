@@ -124,7 +124,7 @@ def test_the_desktop_app_has_no_sign_in_and_says_where_data_stays(on_desktop):
     app.run()
     assert not app.exception, app.exception
     assert not app.get("button") or all("Sign in" not in b.label for b in app.get("button"))
-    assert any("Desktop version" in c.value for c in app.sidebar.caption)
+    assert "[Privacy](/?page=privacy)" in [m.value for m in app.sidebar.markdown]  # this app, not the website
     app.sidebar.radio(key=WORKSPACE_KEY).set_value("My saved datasets").run()
     assert not app.exception, app.exception
     assert any("No datasets saved yet" in i.value for i in app.info)

@@ -93,11 +93,7 @@ with st.sidebar:
         st.html((ASSETS / "close-sidebar-on-phone.html").read_text(encoding="utf-8")
                 .replace("VISIT", str(st.session_state["caplife_page_visit"])), unsafe_allow_javascript=True)
     st.divider()
-    if desktop.is_desktop():
-        st.caption(":material/computer: Desktop version: everything stays on this computer.")
-        st.markdown("[Privacy](/?page=privacy)")
-    else:
-        st.markdown(f"[Privacy]({PUBLIC_APP_URL}?page=privacy)")
+    st.markdown(f"[Privacy]({'/' if desktop.is_desktop() else PUBLIC_APP_URL}?page=privacy)")
 
 account_bar(lambda: _open(MY_DATA_WORKFLOW))
 
