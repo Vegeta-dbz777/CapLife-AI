@@ -5,6 +5,8 @@
 $ErrorActionPreference = 'Stop'
 $App = Split-Path -Parent $PSScriptRoot
 $Venv = Join-Path $App '.venv'
+# The entry that lists CapLife AI in Settings > Apps > Installed apps (per user: no administrator rights needed).
+$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CapLifeAI'
 
 function Step($text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
 function Fail($text) { Write-Host ''; Write-Host $text -ForegroundColor Red; exit 1 }
@@ -73,6 +75,35 @@ foreach ($place in $Places) {
     $link.Description = 'CapLife AI: capacitor health and remaining life. Runs on this computer only.'
     $link.Save()
     Write-Host "Shortcut: $(Join-Path $place 'CapLife AI.lnk')"
+}
+
+Step 'Adding CapLife AI to Installed apps'
+$Uninstaller = @((Join-Path $App 'Uninstall CapLife AI.bat'), (Join-Path $PSScriptRoot 'Uninstall CapLife AI.bat')) |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+try {
+    if (-not $Uninstaller) { throw 'Uninstall CapLife AI.bat was not found' }
+    $bytes = (Get-ChildItem $App -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+    New-Item -Path $UninstallKey -Force | Out-Null
+    $text = @{
+        DisplayName     = 'CapLife AI'
+        DisplayVersion  = '1.0'
+        Publisher       = 'CapLife AI'
+        Comments        = 'Capacitor health and remaining life. Runs on this computer only.'
+        DisplayIcon     = (Join-Path $App 'desktop\caplife.ico')
+        InstallLocation = $App
+        InstallDate     = (Get-Date -Format 'yyyyMMdd')
+        UninstallString = '"' + $Uninstaller + '"'
+    }
+    foreach ($name in $text.Keys) {
+        New-ItemProperty -Path $UninstallKey -Name $name -Value $text[$name] -PropertyType String -Force | Out-Null
+    }
+    $numbers = @{ EstimatedSize = [int]($bytes / 1KB); NoModify = 1; NoRepair = 1 }
+    foreach ($name in $numbers.Keys) {
+        New-ItemProperty -Path $UninstallKey -Name $name -Value $numbers[$name] -PropertyType DWord -Force | Out-Null
+    }
+    Write-Host ('Listed in Settings > Apps > Installed apps ({0:N1} GB)' -f ($bytes / 1GB))
+} catch {
+    Write-Host "Could not add CapLife AI to Installed apps ($($_.Exception.Message)). The app still works." -ForegroundColor Yellow
 }
 
 Write-Host ''
