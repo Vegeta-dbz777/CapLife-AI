@@ -19,9 +19,10 @@ statistics.
 
 ### Updates
 
-Each time the app opens with an internet connection, it checks the CapLife AI project's page on GitHub
-for a newer version, and installs it if there is one. This check downloads a small file describing the
-latest version; nothing about you, your files or your results is sent. Your saved datasets and models
+When the app opens, and about every 30 minutes while it is open, it checks the CapLife AI project's page
+on GitHub for a newer version, if there is an internet connection. A newer version is installed the next
+time the app opens. This check downloads a small file describing the latest version; nothing about you,
+your files or your results is sent. Your saved datasets and models
 are kept. Without internet the app opens as it is. To turn updates off, create an empty file named
 `no-updates.txt` in this folder: `{folder}`
 

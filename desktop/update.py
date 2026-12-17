@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from typing import Callable
 import urllib.request
@@ -224,10 +225,49 @@ def console_python() -> str:
     return str(console) if here.name.lower() == "pythonw.exe" and console.is_file() else sys.executable
 
 
-def update(root: Path, data: Path, status: Status, log: Path | None = None) -> str | None:
-    """Install the latest release if it is newer. Returns its version once installed, else None."""
-    if updates_off(root, data):
+OFFLINE, CURRENT, NEWER = "offline", "current", "newer"
+PENDING_FILE = "update-available.json"
+FIRST_CHECK = 10 * 60  # seconds after opening, then every CHECK_EVERY, while the app is open
+CHECK_EVERY = 30 * 60
+
+
+def check(root: Path) -> tuple[str, dict | None]:
+    """Whether a newer release exists: (NEWER, manifest), (CURRENT, None), or (OFFLINE, None) when the
+    releases page could not be reached."""
+    manifest = fetch_manifest()
+    if manifest is None:
+        return OFFLINE, None
+    if is_newer(manifest["version"], installed_version(root)):
+        return NEWER, manifest
+    return CURRENT, None
+
+
+def remember(data: Path, version: str | None) -> None:
+    """Note a newer version seen online, so the next start without internet can offer it (None: forget)."""
+    target = data / PENDING_FILE
+    try:
+        if version:
+            target.write_text(json.dumps({"version": version}), encoding="utf-8")
+        elif target.exists():
+            target.unlink()
+    except OSError:
+        pass
+
+
+def pending(root: Path, data: Path) -> str | None:
+    """A newer version seen while online that is not installed yet, if any."""
+    try:
+        version = str(json.loads((data / PENDING_FILE).read_text(encoding="utf-8"))["version"])
+    except (OSError, ValueError, KeyError, TypeError):
         return None
+    if is_newer(version, installed_version(root)):
+        return version
+    remember(data, None)
+    return None
+
+
+def install(root: Path, data: Path, manifest: dict, status: Status, log: Path | None = None) -> str | None:
+    """Download, check and swap in the release the manifest describes. Its version once installed, else None."""
     lock = data / "updating.lock"
     try:
         if lock.exists() and time.time() - lock.stat().st_mtime < 3600:
@@ -238,10 +278,6 @@ def update(root: Path, data: Path, status: Status, log: Path | None = None) -> s
     work = root / WORK
     installed = None
     try:
-        status("Checking for updates…")
-        manifest = fetch_manifest()
-        if manifest is None or not is_newer(manifest["version"], installed_version(root)):
-            return None
         version = manifest["version"]
         status(f"Updating CapLife AI to version {version}…")
         shutil.rmtree(work, ignore_errors=True)
@@ -260,6 +296,7 @@ def update(root: Path, data: Path, status: Status, log: Path | None = None) -> s
         if not ok:
             return None
         record_version(version)
+        remember(data, None)
         installed = version
         return version
     except Exception:
@@ -272,4 +309,36 @@ def update(root: Path, data: Path, status: Status, log: Path | None = None) -> s
         try:
             lock.unlink()
         except OSError:
+            pass
+
+
+def update(root: Path, data: Path, status: Status, log: Path | None = None) -> str | None:
+    """Install the latest release if it is newer. Returns its version once installed, else None."""
+    if updates_off(root, data):
+        return None
+    state, manifest = check(root)
+    if state != NEWER:
+        if state == CURRENT:
+            remember(data, None)
+        return None
+    return install(root, data, manifest, status, log)
+
+
+def watch(root: Path, data: Path, first: float = FIRST_CHECK, every: float = CHECK_EVERY,
+          stop: threading.Event | None = None) -> None:
+    """While the app is open, check now and then and remember a newer version for the next start (it is
+    installed then: the app's files are in use now). Runs in a background thread; never raises."""
+    stop = stop or threading.Event()
+    wait = first
+    while not stop.wait(wait):
+        wait = every
+        try:
+            if updates_off(root, data):
+                return
+            state, manifest = check(root)
+            if state == NEWER:
+                remember(data, manifest["version"])
+            elif state == CURRENT:
+                remember(data, None)
+        except Exception:
             pass

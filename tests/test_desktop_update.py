@@ -164,7 +164,8 @@ def test_the_app_downloads_checks_and_installs_the_latest_release(tmp_path, rele
     version = update.update(root, data, status=shown.append)
     assert version == "2026.12.17.1" and update.installed_version(root) == "2026.12.17.1"
     assert (root / "app.py").read_text().endswith("# new version\n")
-    assert "Updating CapLife AI to version 2026.12.17.1…" in shown
+    assert shown[0] == "Updating CapLife AI to version 2026.12.17.1…"
+    assert not any("Checking for updates" in text for text in shown)  # nothing shown when up to date
     assert not (root / update.WORK).exists() and not (data / "updating.lock").exists()
     # Opened again: already up to date, nothing to do.
     assert update.update(root, data, status=shown.append) is None
@@ -204,23 +205,153 @@ def test_updates_can_be_turned_off_and_never_touch_a_git_checkout(tmp_path, rele
     assert update.updates_off(ROOT, data)  # this repository itself
 
 
-def test_the_launcher_updates_before_starting_and_then_restarts_itself(tmp_path, monkeypatch):
-    launch = load("launch")
-    calls = []
-    monkeypatch.setattr(launch.update, "update", lambda root, data, status: (status("Updating…"),
-                                                                            calls.append(root), "2026.12.17.1")[2])
+class FakeSplash:
+    """The start-up window: records what it shows and answers dialogs from a list."""
 
-    class Splash:
-        shown: list[str] = []
+    def __init__(self, answers=()):
+        self.shown: list[str] = []
+        self.asked: list[tuple] = []
+        self.answers = list(answers)
 
-        def show(self, text):
+    def show(self, text):
+        if text:
             self.shown.append(text)
 
-    assert launch.update_first(Splash(), tmp_path) == "2026.12.17.1"
-    assert calls == [launch.ROOT]
+    def ask(self, heading, text, buttons):
+        self.asked.append((heading, text, buttons))
+        return self.answers.pop(0) if self.answers else None
+
+
+@pytest.fixture()
+def launcher(tmp_path, monkeypatch):
+    """The launcher with the release check scripted: ``checks`` are the answers of successive checks."""
+    launch = load("launch")
+    state = {"checks": [], "installed": []}
+    monkeypatch.setattr(launch.update, "updates_off", lambda root, data: None)
+    monkeypatch.setattr(launch.update, "check", lambda root: state["checks"].pop(0))
+    monkeypatch.setattr(launch.update, "installed_version", lambda root: "2026.12.1.1")
+
+    def install(root, data, manifest, status):
+        status(f"Updating CapLife AI to version {manifest['version']}…")
+        state["installed"].append(manifest["version"])
+        return manifest["version"] if manifest.get("works", True) else None
+
+    monkeypatch.setattr(launch.update, "install", install)
+    state["launch"] = launch
+    return state
+
+
+NEW = {"version": "2026.12.20.4"}
+
+
+def test_online_a_newer_version_installs_without_asking(launcher, tmp_path):
+    launch = launcher["launch"]
+    launcher["checks"] = [(launch.update.NEWER, NEW)]
+    splash = FakeSplash()
+    assert launch.update_first(splash, tmp_path) == "2026.12.20.4"
+    assert splash.asked == [] and splash.shown == ["Updating CapLife AI to version 2026.12.20.4…"]
+
+
+def test_up_to_date_the_app_opens_with_no_message(launcher, tmp_path):
+    launch = launcher["launch"]
+    launch.update.remember(tmp_path, "2026.12.20.4")  # seen earlier, since installed elsewhere
+    launcher["checks"] = [(launch.update.CURRENT, None)]
+    splash = FakeSplash()
+    assert launch.update_first(splash, tmp_path) is None
+    assert splash.asked == [] and splash.shown == [] and launcher["installed"] == []
+    assert not (tmp_path / launch.update.PENDING_FILE).exists()
+
+
+def test_offline_with_no_update_known_the_app_opens_with_no_message(launcher, tmp_path):
+    launch = launcher["launch"]
+    launcher["checks"] = [(launch.update.OFFLINE, None)]
+    splash = FakeSplash()
+    assert launch.update_first(splash, tmp_path) is None
+    assert splash.asked == [] and splash.shown == []
+
+
+def test_offline_a_known_update_is_offered_and_no_opens_the_old_version(launcher, tmp_path):
+    launch = launcher["launch"]
+    launch.update.remember(tmp_path, "2026.12.20.4")
+    launcher["checks"] = [(launch.update.OFFLINE, None)]
+    splash = FakeSplash(["No"])
+    assert launch.update_first(splash, tmp_path) is None
+    heading, text, buttons = splash.asked[0]
+    assert heading == "Update available" and buttons == ("Yes", "No")
+    assert "version 2026.12.20.4 is available" in text
+    assert "Open the app with the internet connection turned on to install the update." in text
+    assert text.endswith("Update the app?")
+    assert launcher["installed"] == [] and len(splash.asked) == 1
+
+
+def test_yes_with_the_internet_now_on_installs_the_update(launcher, tmp_path):
+    launch = launcher["launch"]
+    launch.update.remember(tmp_path, "2026.12.20.4")
+    launcher["checks"] = [(launch.update.OFFLINE, None), (launch.update.NEWER, NEW)]
+    splash = FakeSplash(["Yes"])
+    assert launch.update_first(splash, tmp_path) == "2026.12.20.4"
+    assert len(splash.asked) == 1 and launcher["installed"] == ["2026.12.20.4"]
+
+
+def test_yes_still_without_internet_warns_and_keeps_the_old_version(launcher, tmp_path):
+    launch = launcher["launch"]
+    launch.update.remember(tmp_path, "2026.12.20.4")
+    launcher["checks"] = [(launch.update.OFFLINE, None), (launch.update.OFFLINE, None)]
+    splash = FakeSplash(["Yes", "Yes"])
+    assert launch.update_first(splash, tmp_path) is None
+    heading, text, buttons = splash.asked[1]
+    assert heading == "No internet connection" and buttons == ("Yes",)  # the only answer
+    assert "can't be installed without an internet connection" in text
+    assert text.endswith("Keep using the old version?")
+    assert launcher["installed"] == []
+    # Still offered next time.
+    assert launch.update.pending(launch.ROOT, tmp_path) == "2026.12.20.4"
+
+
+def test_an_update_that_fails_says_so_and_opens_the_old_version(launcher, tmp_path):
+    launch = launcher["launch"]
+    launcher["checks"] = [(launch.update.NEWER, {"version": "2026.12.20.4", "works": False})]
+    splash = FakeSplash(["OK"])
+    assert launch.update_first(splash, tmp_path) is None
+    assert splash.asked[0][0] == "Update not installed" and splash.asked[0][2] == ("OK",)
+
+
+def test_while_the_app_is_open_a_new_version_is_noticed_for_the_next_start(tmp_path, monkeypatch):
+    root = installed(tmp_path)
+    data = tmp_path / "data"
+    data.mkdir()
+    stop = threading.Event()
+    answers = [(update.NEWER, {"version": "2026.12.20.4"}), (update.CURRENT, None)]
+
+    def check(folder):
+        if len(answers) == 1:
+            stop.set()
+        return answers.pop(0)
+
+    monkeypatch.delenv(update.OFF_ENV, raising=False)
+    monkeypatch.setattr(update, "check", check)
+    seen = []
+    monkeypatch.setattr(update, "remember", lambda folder, version: seen.append(version))
+    update.watch(root, data, first=0, every=0, stop=stop)
+    assert seen == ["2026.12.20.4", None]
+
+
+def test_a_remembered_version_is_offered_only_while_it_is_newer(tmp_path):
+    root = installed(tmp_path, "2026.12.17.1")
+    data = tmp_path / "data"
+    data.mkdir()
+    assert update.pending(root, data) is None
+    update.remember(data, "2026.12.20.4")
+    assert update.pending(root, data) == "2026.12.20.4"
+    (root / "desktop" / "version.txt").write_text("2026.12.20.4\n")  # installed in the meantime
+    assert update.pending(root, data) is None and not (data / update.PENDING_FILE).exists()
+
+
+def test_the_launcher_updates_before_starting_and_watches_while_open():
     source = (ROOT / "desktop" / "launch.py").read_text()
     assert '"--updated" not in sys.argv[1:] and update_first(splash, data)' in source
     assert source.index("update_first(splash, data)") < source.index("server = subprocess.Popen")
+    assert source.index("server = subprocess.Popen") < source.index("target=update.watch")
 
 
 def test_releases_are_published_after_the_tests_pass_on_main(monkeypatch):

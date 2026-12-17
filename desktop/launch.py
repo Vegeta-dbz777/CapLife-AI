@@ -170,6 +170,42 @@ class Splash:
                 pass
         self.tick()
 
+    def ask(self, heading: str, text: str, buttons: tuple[str, ...]) -> str | None:
+        """A small dialog in front of the start-up window. Returns the button clicked (None if closed)."""
+        if self.root is None:
+            return None
+        try:
+            import tkinter
+            choice: dict[str, str | None] = {"value": None}
+            dialog = tkinter.Toplevel(self.root)
+            dialog.title(TITLE)
+            dialog.resizable(False, False)
+            dialog.attributes("-topmost", True)
+            tkinter.Label(dialog, text=heading, font=("Segoe UI", 13, "bold"), padx=28, pady=12,
+                          anchor="w").pack(fill="x")
+            tkinter.Label(dialog, text=text, font=("Segoe UI", 10), padx=28, justify="left", anchor="w",
+                          wraplength=440).pack(fill="x")
+            row = tkinter.Frame(dialog, pady=16)
+            row.pack()
+
+            def pick(label: str) -> None:
+                choice["value"] = label
+                dialog.destroy()
+
+            for label in buttons:
+                tkinter.Button(row, text=label, width=10, font=("Segoe UI", 10),
+                               command=lambda label=label: pick(label)).pack(side="left", padx=6)
+            dialog.update_idletasks()
+            x = (dialog.winfo_screenwidth() - dialog.winfo_width()) // 2
+            y = (dialog.winfo_screenheight() - dialog.winfo_height()) // 3
+            dialog.geometry(f"+{x}+{y}")
+            dialog.grab_set()
+            dialog.focus_force()
+            self.root.wait_window(dialog)
+            return choice["value"]
+        except Exception:
+            return None
+
     def tick(self) -> None:
         if self.root is not None:
             try:
@@ -195,21 +231,61 @@ def running_port(data: Path) -> int | None:
     return port if healthy(port) else None
 
 
-def update_first(splash: Splash, data: Path) -> str | None:
-    """Install a newer version, if there is one, while the start-up window shows what is happening."""
+UPDATE_AVAILABLE = ("Update available", "CapLife AI version {version} is available. Open the app with the "
+                    "internet connection turned on to install the update.\n\nUpdate the app?")
+NO_INTERNET = ("No internet connection", "The update can't be installed without an internet connection."
+               "\n\nKeep using the old version?")
+NOT_INSTALLED = ("Update not installed", "The update could not be installed. CapLife AI opens the version "
+                 "you have, and tries again next time.")
+
+
+def in_background(splash, work):
+    """Run ``work(status)`` in a thread while the start-up window stays responsive and shows its status."""
     shown = {"text": ""}
-    result: dict[str, str | None] = {"version": None}
+    result = {}
 
     def run() -> None:
-        result["version"] = update.update(ROOT, data, status=lambda text: shown.update(text=text))
+        result["value"] = work(lambda text: shown.update(text=text))
 
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
-    while worker.is_alive():
+    while True:
         splash.show(shown["text"])
+        if not worker.is_alive():
+            break
         time.sleep(0.1)
     splash.show("")
-    return result["version"]
+    return result.get("value")
+
+
+def update_first(splash, data: Path) -> str | None:
+    """Before the app starts: install a newer version if there is one. Online, that happens by itself, and
+    nothing is shown when the app is up to date. Offline, a newer version seen earlier is offered: Yes tries
+    again (with internet now on, it installs), No opens the version installed. Returns the version installed."""
+    if update.updates_off(ROOT, data):
+        return None
+    state, manifest = in_background(splash, lambda status: update.check(ROOT)) or (update.OFFLINE, None)
+    if state == update.CURRENT:
+        update.remember(data, None)
+        return None
+    if state == update.OFFLINE:
+        version = update.pending(ROOT, data)
+        if version is None:
+            return None
+        heading, text = UPDATE_AVAILABLE
+        if splash.ask(heading, text.format(version=version), ("Yes", "No")) != "Yes":
+            return None
+        state, manifest = in_background(splash, lambda status: update.check(ROOT)) or (update.OFFLINE, None)
+        if state == update.OFFLINE:
+            splash.ask(*NO_INTERNET, ("Yes",))
+            return None
+        if state == update.CURRENT:
+            update.remember(data, None)
+            return None
+    installed = in_background(splash, lambda status: update.install(ROOT, data, manifest, status))
+    if installed is None:
+        splash.ask(*NOT_INSTALLED, ("OK",))
+    return installed
 
 
 def main() -> int:
@@ -249,6 +325,8 @@ def main() -> int:
     open_window(f"http://127.0.0.1:{port}/", data, use_browser)
     time.sleep(1.5)
     splash.close()
+    # While the app is open, notice a new version, to install it (or offer it, if offline) at the next start.
+    threading.Thread(target=update.watch, args=(ROOT, data), daemon=True).start()
     try:
         server.wait()  # the server stops by itself once its windows are closed
     except KeyboardInterrupt:
