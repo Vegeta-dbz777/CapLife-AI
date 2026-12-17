@@ -6,3 +6,4 @@ reproduced/
 .streamlit/secrets.toml
 *.db
 CapLife_AI_Desktop.zip
+desktop/version.txt

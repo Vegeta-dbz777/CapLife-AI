@@ -218,7 +218,7 @@ def test_uninstall_removes_only_the_zips_own_files_from_the_app_folder(tmp_path)
     items = set(re.findall(r"'([^']+)'", listed))
     archive = build_zip.build(tmp_path / "app.zip")
     top = {name.split("/")[1] for name in zipfile.ZipFile(archive).namelist()}
-    assert top <= items and items - top == {".venv", "__pycache__"}
+    assert top <= items and items - top == {".update", ".venv", "__pycache__"}
     # Never in a git checkout; the folder itself only once it is empty; after this window has closed.
     assert "-not (Test-Path (Join-Path $App '.git'))" in uninstall
     assert "if (-not (Get-ChildItem -LiteralPath `$app -Force))" in uninstall

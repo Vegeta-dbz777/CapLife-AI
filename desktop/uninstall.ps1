@@ -56,7 +56,7 @@ if (Test-Path $Data) {
 # The app folder holds this script, so it is removed by a hidden helper once this window has closed. Only
 # the names the CapLife AI zip contains are removed (never a developer's git checkout), and the folder itself
 # only if nothing else is left in it.
-$AppItems = @('.streamlit', '.venv', '__pycache__', 'app.py', 'artifacts', 'assets', 'caplife', 'desktop',
+$AppItems = @('.streamlit', '.update', '.venv', '__pycache__', 'app.py', 'artifacts', 'assets', 'caplife', 'desktop',
               'HOW TO INSTALL.txt', 'Install CapLife AI.bat', 'requirements.txt', 'sample_data', 'static',
               'Uninstall CapLife AI.bat')
 $RemoveFolder = (Test-Path (Join-Path $App 'desktop\uninstall.ps1')) -and -not (Test-Path (Join-Path $App '.git'))

@@ -17,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import webbrowser
@@ -24,6 +25,8 @@ import webbrowser
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from caplife import desktop  # noqa: E402  (stdlib only: safe to import before Streamlit)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import update  # noqa: E402  (stdlib only)
 
 TITLE = "CapLife AI"
 START_TIMEOUT = 240  # seconds; the first start after installing loads PyTorch and can be slow
@@ -138,6 +141,7 @@ class Splash:
 
     def __init__(self) -> None:
         self.root = None
+        self.status = None
         try:
             import tkinter
             root = tkinter.Tk()
@@ -147,7 +151,8 @@ class Splash:
                           pady=14).pack()
             tkinter.Label(root, text="Everything runs on this computer. The first start can take a minute.",
                           font=("Segoe UI", 10), padx=36, pady=0).pack()
-            tkinter.Label(root, text="", pady=6).pack()
+            self.status = tkinter.Label(root, text="", font=("Segoe UI", 10), fg="#0f766e", pady=6)
+            self.status.pack()
             root.update_idletasks()
             x = (root.winfo_screenwidth() - root.winfo_width()) // 2
             y = (root.winfo_screenheight() - root.winfo_height()) // 3
@@ -156,6 +161,14 @@ class Splash:
             self.root = root
         except Exception:
             self.root = None
+
+    def show(self, text: str) -> None:
+        if self.status is not None:
+            try:
+                self.status.config(text=text)
+            except Exception:
+                pass
+        self.tick()
 
     def tick(self) -> None:
         if self.root is not None:
@@ -182,6 +195,23 @@ def running_port(data: Path) -> int | None:
     return port if healthy(port) else None
 
 
+def update_first(splash: Splash, data: Path) -> str | None:
+    """Install a newer version, if there is one, while the start-up window shows what is happening."""
+    shown = {"text": ""}
+    result: dict[str, str | None] = {"version": None}
+
+    def run() -> None:
+        result["version"] = update.update(ROOT, data, status=lambda text: shown.update(text=text))
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    while worker.is_alive():
+        splash.show(shown["text"])
+        time.sleep(0.1)
+    splash.show("")
+    return result["version"]
+
+
 def main() -> int:
     use_browser = "--browser" in sys.argv[1:]
     data = desktop.data_dir()
@@ -189,12 +219,21 @@ def main() -> int:
     if port is not None:  # already running: open another window on it
         open_window(f"http://127.0.0.1:{port}/", data, use_browser)
         return 0
+    splash = Splash()
+    if "--updated" not in sys.argv[1:] and update_first(splash, data):
+        # Start again with the new launcher too, then let it open the app.
+        try:
+            subprocess.Popen([sys.executable, str(ROOT / "desktop" / "launch.py"), *sys.argv[1:], "--updated"],
+                             cwd=str(ROOT))
+            splash.close()
+            return 0
+        except OSError:
+            pass  # open the updated app with this launcher instead
     port = free_port()
     log = open(data / "server.log", "w", encoding="utf-8")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     server = subprocess.Popen(server_command(port), cwd=str(ROOT), env=server_environment(data), stdout=log,
                               stderr=subprocess.STDOUT, creationflags=flags)
-    splash = Splash()
     started = time.time()
     while not healthy(port):
         splash.tick()

@@ -342,9 +342,12 @@ anything to open the app.
 
 For data that must not leave a computer, the desktop version runs the same app in its own window with no
 sign-in and nothing sent over the internet; saved datasets and models stay in a file on that computer.
-`python desktop/build_zip.py` builds `CapLife_AI_Desktop.zip`; unzip it and double-click
-**Install CapLife AI.bat**, then use the **CapLife AI** desktop shortcut. See
-[desktop/README.md](desktop/README.md).
+Download `CapLife_AI_Desktop.zip` from the
+[latest release](https://github.com/Vegeta-dbz777/CapLife-AI/releases/latest), unzip it and double-click
+**Install CapLife AI.bat**, then use the **CapLife AI** desktop shortcut. Installed copies update
+themselves: after the tests pass on `main`, `.github/workflows/desktop-release.yml` publishes a new release
+(when the app's files changed), and the app installs it the next time it opens with internet.
+`python desktop/build_zip.py` builds the zip locally. See [desktop/README.md](desktop/README.md).
 
 ## Share the app through Streamlit Community Cloud
 

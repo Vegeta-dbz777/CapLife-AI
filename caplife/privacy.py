@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-LAST_UPDATED = "22 November 2026"
+LAST_UPDATED = "17 December 2026"
 REPOSITORY_URL = "https://github.com/Vegeta-dbz777/CapLife-AI"
 
 
@@ -16,6 +16,14 @@ capacitor health and predicting remaining useful life. It runs entirely on this 
 The app runs on this computer and is shown in a window on it. Files you open are read and processed
 here, and nothing is sent over the internet: there is no sign-in, no online database and no usage
 statistics.
+
+### Updates
+
+Each time the app opens with an internet connection, it checks the CapLife AI project's page on GitHub
+for a newer version, and installs it if there is one. This check downloads a small file describing the
+latest version; nothing about you, your files or your results is sent. Your saved datasets and models
+are kept. Without internet the app opens as it is. To turn updates off, create an empty file named
+`no-updates.txt` in this folder: `{folder}`
 
 ### Saved datasets and models
 
@@ -39,7 +47,7 @@ def render(app_url: str, desktop: bool = False) -> None:
     st.caption(f"CapLife AI · last updated {LAST_UPDATED}")
     if desktop:
         from caplife.desktop import database_path
-        st.markdown(DESKTOP_POLICY.format(path=database_path()))
+        st.markdown(DESKTOP_POLICY.format(path=database_path(), folder=database_path().parent))
         return
     st.markdown(f"""
 CapLife AI is a research prototype for monitoring aluminum electrolytic capacitor health and
