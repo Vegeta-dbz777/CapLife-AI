@@ -55,9 +55,6 @@ CapLife AI keeps itself up to date:
 Nothing about you or your files is sent, saved datasets and models are kept, and if a new version does not
 load, the app keeps the old one. The version is shown in **Installed apps**.
 
-To turn updates off on a computer that must never go online, create an empty file named `no-updates.txt` in
-`%LOCALAPPDATA%\CapLife AI`.
-
 New versions are published automatically: when a change is merged into the project's main branch and its
 tests pass, GitHub builds the zip and publishes it as a release, unless the app's files did not change.
 

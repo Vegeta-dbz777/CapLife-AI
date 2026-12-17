@@ -6,9 +6,8 @@ zip is downloaded, checked against the manifest's SHA-256, unpacked next to the 
 packages are installed only if ``requirements.txt`` changed. The new version must load before it is kept;
 otherwise the old files are put back. Without internet the app simply opens as it is.
 
-Updates are skipped in a developer's git checkout, and when ``no-updates.txt`` exists in the app's data
-folder (or ``CAPLIFE_NO_UPDATES`` is set), for computers that must never go online. Standard library only:
-this runs before the app's packages are imported.
+Updates are skipped only in a developer's git checkout, whose files must never be replaced. Standard library
+only: this runs before the app's packages are imported.
 """
 from __future__ import annotations
 
@@ -29,8 +28,6 @@ import zipfile
 REPO = "Vegeta-dbz777/CapLife-AI"
 MANIFEST_URL = f"https://github.com/{REPO}/releases/latest/download/manifest.json"
 URL_ENV = "CAPLIFE_UPDATE_URL"           # tests point this at a local server
-OFF_ENV = "CAPLIFE_NO_UPDATES"
-OFF_FILE = "no-updates.txt"
 TOP = "CapLife AI"                       # the zip's top folder
 VERSION_FILE = Path("desktop") / "version.txt"
 WORK = ".update"                         # inside the app folder: download, new files and the backup
@@ -60,11 +57,7 @@ def is_newer(latest: str, current: str) -> bool:
 
 
 def updates_off(root: Path, data: Path) -> str | None:
-    """Why updates are skipped on this computer, or None."""
-    if os.environ.get(OFF_ENV):
-        return f"{OFF_ENV} is set"
-    if (data / OFF_FILE).exists():
-        return f"{data / OFF_FILE} exists"
+    """Why updates are skipped, or None: only in a developer's git checkout."""
     if (root / ".git").exists():
         return "this is a developer's git checkout"
     return None

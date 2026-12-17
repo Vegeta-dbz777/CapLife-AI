@@ -150,7 +150,6 @@ def release(tmp_path, monkeypatch):
     (archive.parent / "manifest.json").write_text(json.dumps(build_zip.manifest(archive, "2026.12.17.1")))
     server = Releases(archive.parent)
     monkeypatch.setenv(update.URL_ENV, server.url)
-    monkeypatch.delenv(update.OFF_ENV, raising=False)
     yield archive
     server.close()
 
@@ -185,20 +184,19 @@ def test_without_internet_the_app_opens_as_it_is(tmp_path, monkeypatch):
     root = installed(tmp_path)
     before = tree(root)
     monkeypatch.setenv(update.URL_ENV, "http://127.0.0.1:9/manifest.json")  # nothing listens there
-    monkeypatch.delenv(update.OFF_ENV, raising=False)
     data = tmp_path / "data"
     data.mkdir()
     assert update.update(root, data, status=lambda text: None) is None
     assert tree(root) == before
 
 
-def test_updates_can_be_turned_off_and_never_touch_a_git_checkout(tmp_path, release):
+def test_updates_never_touch_a_git_checkout_and_cannot_be_turned_off(tmp_path, release):
     root = installed(tmp_path)
     data = tmp_path / "data"
     data.mkdir()
-    (data / update.OFF_FILE).write_text("")
-    assert update.updates_off(root, data) and update.update(root, data, status=lambda text: None) is None
-    (data / update.OFF_FILE).unlink()
+    (data / "no-updates.txt").write_text("")  # no longer a switch: an installed copy always updates
+    assert update.updates_off(root, data) is None
+    assert not hasattr(update, "OFF_FILE") and not hasattr(update, "OFF_ENV")
     (root / ".git").mkdir()
     assert update.updates_off(root, data) and update.update(root, data, status=lambda text: None) is None
     assert update.installed_version(root) == "dev"
@@ -328,7 +326,6 @@ def test_while_the_app_is_open_a_new_version_is_noticed_for_the_next_start(tmp_p
             stop.set()
         return answers.pop(0)
 
-    monkeypatch.delenv(update.OFF_ENV, raising=False)
     monkeypatch.setattr(update, "check", check)
     seen = []
     monkeypatch.setattr(update, "remember", lambda folder, version: seen.append(version))
