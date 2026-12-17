@@ -176,6 +176,15 @@ def test_install_lists_the_app_in_installed_apps_and_uninstall_removes_it():
     assert "Remove-Item $UninstallKey" in uninstall
 
 
+def test_uninstall_stops_the_app_and_says_while_it_removes_the_environment():
+    uninstall = (ROOT / "desktop" / "uninstall.ps1").read_text(encoding="ascii")
+    # The server's process from running.json, only if it is the app's own Python.
+    assert "'running.json'" in uninstall and "taskkill.exe /PID $server.Id /T /F" in uninstall
+    assert "$server.Path.StartsWith($Venv" in uninstall
+    said = uninstall.index("This takes a minute or two")
+    assert said < uninstall.index("rd /s /q") < uninstall.index("Remove-Item $UninstallKey")
+
+
 def test_install_installs_python_when_none_is_found():
     install = (ROOT / "desktop" / "install.ps1").read_text(encoding="ascii")
     assert "function Install-Python" in install and "'Python.Python.3.12'" in install
