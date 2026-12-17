@@ -60,20 +60,21 @@ function Install-Python {
 $VCRuntimeUrl = 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
 
 function Test-VCRuntime {
-    # True if the runtime's files are in Windows' system folder and recent enough
-    # (Visual Studio 2022: 14.30 or later).
+    # True if the runtime's files PyTorch loads are in Windows' system folder and recent enough. Older
+    # runtimes lack vcruntime140_threads.dll, which PyTorch 2.16 needs, so 14.40 (Visual Studio 2022) or later.
     $folder = if ([Environment]::Is64BitProcess) { 'System32' } else { 'Sysnative' }
-    foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
+    foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll', 'msvcp140.dll',
+                     'msvcp140_atomic_wait.dll') {
         $file = Join-Path (Join-Path $env:SystemRoot $folder) $dll
         if (-not (Test-Path $file)) { return $false }
         $info = (Get-Item $file).VersionInfo
-        if ([version]"$($info.FileMajorPart).$($info.FileMinorPart)" -lt [version]'14.30') { return $false }
+        if ([version]"$($info.FileMajorPart).$($info.FileMinorPart)" -lt [version]'14.40') { return $false }
     }
     return $true
 }
 
 function Install-VCRuntime {
-    Write-Host 'The AI engine needs the Microsoft Visual C++ runtime, which this computer does not have.' `
+    Write-Host 'The AI engine needs a recent Microsoft Visual C++ runtime, which this computer does not have.' `
         -ForegroundColor Yellow
     $answer = Read-Host 'Install it now from Microsoft? It is free and takes about a minute. [Y/n]'
     if ($answer -and $answer.Trim() -notmatch '^(y|yes)$') { return }

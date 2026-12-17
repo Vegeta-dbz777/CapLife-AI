@@ -188,8 +188,34 @@ def test_install_offers_to_install_python_when_none_is_found():
 def test_install_checks_for_the_visual_cpp_runtime_pytorch_needs():
     install = (ROOT / "desktop" / "install.ps1").read_text(encoding="ascii")
     assert "https://aka.ms/vs/17/release/vc_redist.x64.exe" in install  # Microsoft's own installer
-    for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
+    # Every runtime file the PyTorch Windows libraries import, including the newer threads and atomic_wait files.
+    for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll", "msvcp140.dll",
+                "msvcp140_atomic_wait.dll"):
         assert dll in install
+    assert "[version]'14.40'" in install
     # Checked (and offered) before the packages are installed, and named if the final check fails.
     assert install.index("Step 'Checking the Microsoft Visual C++ runtime'") < install.index("pip install -r")
     assert "Microsoft Visual C++ runtime is missing" in install
+
+
+def test_the_diagnosis_reads_which_libraries_a_windows_file_needs(tmp_path):
+    spec = importlib.util.spec_from_file_location("caplife_diagnose", ROOT / "desktop" / "diagnose.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    # A minimal 64-bit Windows library whose import table names two DLLs.
+    import struct
+    data = bytearray(0x400)
+    struct.pack_into("<I", data, 0x3C, 0x80)                     # where the PE header starts
+    data[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HH", data, 0x84, 0x8664, 1)                # machine, one section
+    struct.pack_into("<H", data, 0x94, 240)                       # optional header size
+    struct.pack_into("<H", data, 0x98, 0x20B)                     # 64-bit optional header
+    struct.pack_into("<I", data, 0x98 + 112 + 8, 0x1000)          # import table at RVA 0x1000
+    struct.pack_into("<IIII", data, 0x98 + 240 + 8, 0x200, 0x1000, 0x200, 0x200)  # section: RVA 0x1000 -> file 0x200
+    for index, name_rva in enumerate((0x1080, 0x10A0)):
+        struct.pack_into("<I", data, 0x200 + 20 * index + 12, name_rva)
+    data[0x280:0x280 + 13] = b"msvcp140.dll\0"
+    data[0x2A0:0x2A0 + 25] = b"vcruntime140_threads.dll\0"
+    library = tmp_path / "example.dll"
+    library.write_bytes(bytes(data))
+    assert module.pe_imports(library) == ["msvcp140.dll", "vcruntime140_threads.dll"]

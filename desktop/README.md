@@ -63,6 +63,7 @@ app folder.
 | *Python 3.11 to 3.14 was not found* | Install Python 3.12 (step 1), then run the installer again. |
 | *Could not install the packages* | Check the internet connection. A company network may block downloads: try another network. |
 | *Microsoft Visual C++ runtime is missing* | Install it from <https://aka.ms/vs/17/release/vc_redist.x64.exe> (click **Install**), then run the installer again. |
+| *The packages were installed, but the app could not be loaded* | Double-click **Diagnose CapLife AI.bat** in the `desktop` folder and send the report it shows (also saved as `%LOCALAPPDATA%\CapLife AI\diagnose.txt`). |
 | *CapLife AI could not start* | Open `%LOCALAPPDATA%\CapLife AI\server.log` and send it to the developer. |
 | The window does not open | Start the app again, or open the address shown in `server.log` in a browser. |
 
