@@ -25,7 +25,34 @@ function Find-Python {
             if ($LASTEXITCODE -eq 0 -and $out -match '^True (.+)$') { return $Matches[1].Trim() }
         } catch {}
     }
+    # Installed but not on PATH (for example just installed by Install-Python): Python's usual folders.
+    foreach ($folder in @((Join-Path $env:LOCALAPPDATA 'Programs\Python'), $env:ProgramFiles)) {
+        if (-not $folder) { continue }
+        foreach ($version in '312', '311', '313', '314') {
+            $exe = Join-Path $folder "Python$version\python.exe"
+            if (Test-Path $exe) { return $exe }
+        }
+    }
     return $null
+}
+
+function Install-Python {
+    # Offer to install Python 3.12 with winget, the app installer built into Windows 10 and 11.
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        Write-Host ('Python could not be installed automatically: the Windows app installer (winget) ' +
+                    'is not available.') -ForegroundColor Yellow
+        return
+    }
+    Write-Host 'CapLife AI needs Python 3.11 to 3.14, and none was found on this computer.' -ForegroundColor Yellow
+    $answer = Read-Host 'Install Python 3.12 now? It is free and takes 1 to 3 minutes. [Y/n]'
+    if ($answer -and $answer.Trim() -notmatch '^(y|yes)$') { return }
+    Write-Host 'Installing Python 3.12. If Windows asks for permission, click Yes.'
+    $common = @('install', '--exact', '--id', 'Python.Python.3.12', '--silent',
+                '--accept-package-agreements', '--accept-source-agreements')
+    & winget @common --scope user  # for this Windows user only: no administrator rights needed
+    if ($LASTEXITCODE -ne 0 -and -not (Find-Python)) {
+        & winget @common  # the default installation, which may ask for permission
+    }
 }
 
 Write-Host 'CapLife AI - desktop installation' -ForegroundColor Green
@@ -33,6 +60,10 @@ Write-Host "App folder: $App"
 
 Step 'Looking for Python 3.11 to 3.14'
 $Python = Find-Python
+if (-not $Python) {
+    Install-Python
+    $Python = Find-Python
+}
 if (-not $Python) {
     Fail ("Python 3.11 to 3.14 was not found.`n" +
           "Install Python 3.12 from https://www.python.org/downloads/windows/ (tick 'Add python.exe to PATH'),`n" +

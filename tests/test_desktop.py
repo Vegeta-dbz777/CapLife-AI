@@ -174,3 +174,12 @@ def test_install_lists_the_app_in_installed_apps_and_uninstall_removes_it():
     for value in ("DisplayName", "DisplayIcon", "UninstallString", "InstallLocation", "EstimatedSize"):
         assert value in install
     assert "Remove-Item $UninstallKey" in uninstall
+
+
+def test_install_offers_to_install_python_when_none_is_found():
+    install = (ROOT / "desktop" / "install.ps1").read_text(encoding="ascii")
+    assert "function Install-Python" in install and "'Python.Python.3.12'" in install
+    assert "--scope user" in install  # no administrator rights needed
+    # Found again right after installing, even though this window's PATH predates the install.
+    assert "Programs\\Python" in install
+    assert install.index("Install-Python\n    $Python = Find-Python") < install.index("Fail (\"Python 3.11 to 3.14 was not found")

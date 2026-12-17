@@ -8,13 +8,16 @@ The internet is needed once, to install the app's packages (about 1 GB). After t
 
 ## Install
 
-1. Install **Python 3.12** from <https://www.python.org/downloads/windows/>. In the first screen of the
-   installer, tick **Add python.exe to PATH**. (Python 3.11, 3.13 or 3.14 also work.)
-2. Unzip `CapLife_AI_Desktop.zip` into a folder that is **not** synced by OneDrive, for example
+1. Unzip `CapLife_AI_Desktop.zip` into a folder that is **not** synced by OneDrive, for example
    `C:\Users\<name>\CapLife AI`. The installer puts about 1 GB of packages inside this folder.
-3. Double-click **Install CapLife AI.bat** in that folder. A black window shows the steps; it takes 5 to 15
+2. Double-click **Install CapLife AI.bat** in that folder. A black window shows the steps; it takes 5 to 15
    minutes. When it says *CapLife AI is installed*, press a key to close it.
-4. A **CapLife AI** shortcut is now on the desktop and in the Start menu, and CapLife AI is listed in
+   - CapLife AI needs **Python** (3.11 to 3.14). If the computer has none, the installer asks
+     *Install Python 3.12 now?*: press **Enter** and it installs Python, then carries on.
+   - If that is not possible (for example on a managed company computer), install **Python 3.12** from
+     <https://www.python.org/downloads/windows/>, tick **Add python.exe to PATH** in its first screen,
+     and run **Install CapLife AI.bat** again.
+3. A **CapLife AI** shortcut is now on the desktop and in the Start menu, and CapLife AI is listed in
    **Settings > Apps > Installed apps**.
 
 If Windows shows *Windows protected your PC*, click **More info**, then **Run anyway**.
