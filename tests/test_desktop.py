@@ -181,6 +181,9 @@ def test_uninstall_stops_the_app_and_says_while_it_removes_the_environment():
     # The server's process from running.json, only if it is the app's own Python.
     assert "'running.json'" in uninstall and "taskkill.exe /PID $server.Id /T /F" in uninstall
     assert "$server.Path.StartsWith($Venv" in uninstall
+    # And the app's window: only the browser started with the app's own profile folder.
+    assert "$WindowProfile = '--user-data-dir=' + (Join-Path $Data 'window')" in uninstall
+    assert f"--user-data-dir={Path('data') / 'window'}" in load_launcher().window_command("msedge.exe", "u", Path("data"))
     said = uninstall.index("This takes a minute or two")
     assert said < uninstall.index("rd /s /q") < uninstall.index("Remove-Item $UninstallKey")
 

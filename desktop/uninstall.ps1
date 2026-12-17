@@ -26,9 +26,19 @@ if (Test-Path $Lock) {
         }
     } catch {}
 }
+# Close the app's window too (the browser started with its own profile in the data folder), whose files would
+# otherwise stay in use.
+$WindowProfile = '--user-data-dir=' + (Join-Path $Data 'window')
+try {
+    $windows = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+        $_.CommandLine -and $_.CommandLine.IndexOf($WindowProfile, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    foreach ($window in $windows) { Stop-Process -Id $window.ProcessId -Force -ErrorAction SilentlyContinue }
+    if ($windows) { Start-Sleep -Seconds 2; Write-Host 'Closed the CapLife AI window' }
+} catch {}
 if (Test-Path $Venv) {
     Write-Host "Removing the app's Python environment (about 1.3 GB). This takes a minute or two..."
-    & cmd.exe /c rd /s /q "`"$Venv`"" 2>$null  # far faster than Remove-Item for tens of thousands of files
+    # rd is far faster than Remove-Item for tens of thousands of files. A file it cannot remove is reported below.
+    try { & cmd.exe /c rd /s /q "`"$Venv`"" 2>$null } catch {}
     if (Test-Path $Venv) { try { Remove-Item $Venv -Recurse -Force } catch {} }  # whatever rd left behind
     if (Test-Path $Venv) {
         Write-Host 'Some files are in use. Close the CapLife AI window, wait 30 seconds and run this again.' -ForegroundColor Red
@@ -40,7 +50,10 @@ if (Test-Path $UninstallKey) { Remove-Item $UninstallKey -Recurse -Force; Write-
 
 if (Test-Path $Data) {
     $answer = Read-Host "Also delete the saved datasets and models in '$Data'? Type YES to delete them"
-    if ($answer -ceq 'YES') { Remove-Item $Data -Recurse -Force; Write-Host "Removed $Data" }
+    if ($answer -ceq 'YES') {
+        try { Remove-Item $Data -Recurse -Force; Write-Host "Removed $Data" }
+        catch { Write-Host "Some saved files are in use and were kept. Delete '$Data' after a restart." -ForegroundColor Yellow }
+    }
     else { Write-Host "Kept $Data" }
 }
 # The app folder holds this script, so it is removed by a hidden helper once this window has closed. Only
@@ -65,8 +78,12 @@ if ($RemoveFolder) {
               "Remove-Item -LiteralPath (Join-Path `$app `$name) -Recurse -Force -ErrorAction SilentlyContinue }; " +
               "if (-not (Get-ChildItem -LiteralPath `$app -Force)) { Remove-Item -LiteralPath `$app -Force }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($helper))
-    Start-Process powershell.exe -WindowStyle Hidden -WorkingDirectory $env:TEMP `
-        -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded
+    try {
+        Start-Process powershell.exe -WindowStyle Hidden -WorkingDirectory $env:TEMP `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded
+    } catch { $RemoveFolder = $false }
+}
+if ($RemoveFolder) {
     Write-Host "CapLife AI is uninstalled. The app folder '$App' is removed when this window closes." `
         -ForegroundColor Green
 } else {
