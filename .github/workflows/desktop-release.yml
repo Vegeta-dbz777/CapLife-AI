@@ -1,0 +1,54 @@
+name: Desktop release
+
+# After the tests pass on main, publish the desktop app's zip as a new release. Installed copies of the
+# desktop app check the latest release's manifest.json each time they open, and update themselves.
+# Nothing is published when the app's files are the same as in the latest release.
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build the zip and its manifest
+        run: |
+          VERSION="$(date -u +%Y.%-m.%-d).${{ github.run_number }}"
+          python desktop/build_zip.py dist/CapLife_AI_Desktop.zip --version "$VERSION" --manifest dist/manifest.json
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Skip if the app did not change
+        run: |
+          if gh release download --repo "$GITHUB_REPOSITORY" --pattern manifest.json --dir previous 2>/dev/null; then
+            old=$(python -c "import json; print(json.load(open('previous/manifest.json'))['content'])")
+            new=$(python -c "import json; print(json.load(open('dist/manifest.json'))['content'])")
+            if [ "$old" = "$new" ]; then
+              echo "The app's files are unchanged since the latest release: nothing to publish."
+              echo "SKIP=1" >> "$GITHUB_ENV"
+            fi
+          fi
+      - name: Publish the release
+        if: env.SKIP != '1'
+        run: |
+          gh release create "desktop-v$VERSION" dist/CapLife_AI_Desktop.zip dist/manifest.json \
+            --repo "$GITHUB_REPOSITORY" --target "${{ github.event.workflow_run.head_sha }}" --latest \
+            --title "CapLife AI desktop $VERSION" \
+            --notes "Installed copies update themselves the next time they are opened with internet. For a new computer: download CapLife_AI_Desktop.zip and follow HOW TO INSTALL.txt inside it."

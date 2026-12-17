@@ -184,6 +184,10 @@ foreach ($place in $Places) {
 }
 
 Step 'Adding CapLife AI to Installed apps'
+# The version this zip holds; the app updates itself (and this number) when a newer one is published.
+$VersionFile = Join-Path $PSScriptRoot 'version.txt'
+$Version = if (Test-Path $VersionFile) { (Get-Content $VersionFile -Raw).Trim() } else { '' }
+if (-not $Version -or $Version -eq 'dev') { $Version = '1.0' }
 $Uninstaller = @((Join-Path $App 'Uninstall CapLife AI.bat'), (Join-Path $PSScriptRoot 'Uninstall CapLife AI.bat')) |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 try {
@@ -192,7 +196,7 @@ try {
     New-Item -Path $UninstallKey -Force | Out-Null
     $text = @{
         DisplayName     = 'CapLife AI'
-        DisplayVersion  = '1.0'
+        DisplayVersion  = $Version
         Publisher       = 'CapLife AI'
         Comments        = 'Capacitor health and remaining life. Runs on this computer only.'
         DisplayIcon     = (Join-Path $App 'desktop\caplife.ico')

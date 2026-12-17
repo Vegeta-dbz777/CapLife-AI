@@ -4,7 +4,11 @@ The desktop version is the same app as the website, running on one computer. It 
 needs no sign-in, and sends nothing over the internet: files are read and processed on the computer, and
 saved datasets and models stay in a file on it. It is meant for data that cannot be uploaded to a website.
 
-The internet is needed once, to install the app's packages (about 1 GB). After that the app works offline.
+The internet is needed once, to install the app's packages (about 1 GB). After that the app works offline,
+and updates itself whenever it is opened with internet (see *Updates*).
+
+Download the latest `CapLife_AI_Desktop.zip` from
+<https://github.com/Vegeta-dbz777/CapLife-AI/releases/latest>.
 
 ## Install
 
@@ -32,6 +36,20 @@ If Windows shows *Windows protected your PC*, click **More info**, then **Run an
   The first start can take up to a minute.
 - Close the app window when done. The app stops by itself about 30 seconds later.
 - Double-clicking the shortcut while the app is running opens another window on it.
+
+## Updates
+
+Each time CapLife AI opens with an internet connection, it checks for a newer version and installs it on
+its own: the small start-up window says *Updating CapLife AI to version …*, then the app opens as usual.
+Most updates take a few seconds; one that needs new packages can take a few minutes. Nothing about you or
+your files is sent, saved datasets and models are kept, and if a new version does not load, the app keeps
+the old one. Without internet it simply opens as it is. The version is shown in **Installed apps**.
+
+To turn updates off on a computer that must never go online, create an empty file named `no-updates.txt` in
+`%LOCALAPPDATA%\CapLife AI`.
+
+New versions are published automatically: when a change is merged into the project's main branch and its
+tests pass, GitHub builds the zip and publishes it as a release, unless the app's files did not change.
 
 ## Where things are kept
 
