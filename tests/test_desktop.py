@@ -183,3 +183,13 @@ def test_install_offers_to_install_python_when_none_is_found():
     # Found again right after installing, even though this window's PATH predates the install.
     assert "Programs\\Python" in install
     assert install.index("Install-Python\n    $Python = Find-Python") < install.index("Fail (\"Python 3.11 to 3.14 was not found")
+
+
+def test_install_checks_for_the_visual_cpp_runtime_pytorch_needs():
+    install = (ROOT / "desktop" / "install.ps1").read_text(encoding="ascii")
+    assert "https://aka.ms/vs/17/release/vc_redist.x64.exe" in install  # Microsoft's own installer
+    for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
+        assert dll in install
+    # Checked (and offered) before the packages are installed, and named if the final check fails.
+    assert install.index("Step 'Checking the Microsoft Visual C++ runtime'") < install.index("pip install -r")
+    assert "Microsoft Visual C++ runtime is missing" in install

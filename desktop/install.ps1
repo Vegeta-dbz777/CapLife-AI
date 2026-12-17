@@ -55,6 +55,51 @@ function Install-Python {
     }
 }
 
+# PyTorch (the app's AI engine) needs the Microsoft Visual C++ 2015-2022 runtime (x64), which not every
+# Windows computer has. Microsoft's own installer adds it.
+$VCRuntimeUrl = 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
+
+function Test-VCRuntime {
+    # True if the runtime's files are in Windows' system folder and recent enough
+    # (Visual Studio 2022: 14.30 or later).
+    $folder = if ([Environment]::Is64BitProcess) { 'System32' } else { 'Sysnative' }
+    foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
+        $file = Join-Path (Join-Path $env:SystemRoot $folder) $dll
+        if (-not (Test-Path $file)) { return $false }
+        $info = (Get-Item $file).VersionInfo
+        if ([version]"$($info.FileMajorPart).$($info.FileMinorPart)" -lt [version]'14.30') { return $false }
+    }
+    return $true
+}
+
+function Install-VCRuntime {
+    Write-Host 'The AI engine needs the Microsoft Visual C++ runtime, which this computer does not have.' `
+        -ForegroundColor Yellow
+    $answer = Read-Host 'Install it now from Microsoft? It is free and takes about a minute. [Y/n]'
+    if ($answer -and $answer.Trim() -notmatch '^(y|yes)$') { return }
+    $setup = Join-Path $env:TEMP 'vc_redist.x64.exe'
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor
+            [Net.SecurityProtocolType]::Tls12
+        $ProgressPreference = 'SilentlyContinue'  # Windows PowerShell downloads far faster without the progress bar
+        Write-Host "Downloading $VCRuntimeUrl"
+        Invoke-WebRequest -Uri $VCRuntimeUrl -OutFile $setup -UseBasicParsing
+        Write-Host 'Installing. When Windows asks for permission, click Yes.'
+        $run = Start-Process -FilePath $setup -ArgumentList '/install', '/passive', '/norestart' `
+            -Verb RunAs -Wait -PassThru
+        # 0: installed; 1638: a newer version is already there; 3010: installed, a restart is recommended
+        if ($run.ExitCode -eq 3010) {
+            Write-Host 'Installed. Windows recommends a restart; it can wait until CapLife AI is installed.'
+        } elseif ($run.ExitCode -notin 0, 1638) {
+            Write-Host "The runtime installer ended with code $($run.ExitCode)." -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host "Could not install the runtime: $($_.Exception.Message)" -ForegroundColor Yellow
+    } finally {
+        Remove-Item $setup -ErrorAction SilentlyContinue
+    }
+}
+
 Write-Host 'CapLife AI - desktop installation' -ForegroundColor Green
 Write-Host "App folder: $App"
 
@@ -71,6 +116,15 @@ if (-not $Python) {
           "Then run 'Install CapLife AI.bat' again.")
 }
 Write-Host "Using $Python"
+
+Step 'Checking the Microsoft Visual C++ runtime'
+if (-not (Test-VCRuntime)) { Install-VCRuntime }
+if (Test-VCRuntime) {
+    Write-Host 'Found'
+} else {
+    Write-Host ("Not installed. The app may not start without it: install it from`n  $VCRuntimeUrl`n" +
+                "and run 'Install CapLife AI.bat' again if the check at the end fails.") -ForegroundColor Yellow
+}
 
 Step 'Creating the app''s own Python environment (.venv)'
 if (-not (Test-Path (Join-Path $Venv 'Scripts\python.exe'))) {
@@ -91,6 +145,11 @@ Push-Location $App
 & $VenvPython -c "import streamlit, torch, caplife.six_rul, caplife.rul_workflow; print('OK')"
 $ok = $LASTEXITCODE -eq 0
 Pop-Location
+if (-not $ok -and -not (Test-VCRuntime)) {
+    Fail ("The app could not be loaded because the Microsoft Visual C++ runtime is missing.`n" +
+          "Install it from $VCRuntimeUrl (click Install, then Yes),`n" +
+          "then run 'Install CapLife AI.bat' again.")
+}
 if (-not $ok) { Fail 'The packages were installed, but the app could not be loaded.' }
 
 Step 'Creating shortcuts'

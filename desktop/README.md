@@ -17,6 +17,9 @@ The internet is needed once, to install the app's packages (about 1 GB). After t
    - If that is not possible (for example on a managed company computer), install **Python 3.12** from
      <https://www.python.org/downloads/windows/>, tick **Add python.exe to PATH** in its first screen,
      and run **Install CapLife AI.bat** again.
+   - The app's AI engine also needs the **Microsoft Visual C++ runtime**. If it is missing, the installer
+     asks *Install it now from Microsoft?*: press **Enter**, then click **Yes** when Windows asks for
+     permission.
 3. A **CapLife AI** shortcut is now on the desktop and in the Start menu, and CapLife AI is listed in
    **Settings > Apps > Installed apps**.
 
@@ -59,6 +62,7 @@ app folder.
 | --- | --- |
 | *Python 3.11 to 3.14 was not found* | Install Python 3.12 (step 1), then run the installer again. |
 | *Could not install the packages* | Check the internet connection. A company network may block downloads: try another network. |
+| *Microsoft Visual C++ runtime is missing* | Install it from <https://aka.ms/vs/17/release/vc_redist.x64.exe> (click **Install**), then run the installer again. |
 | *CapLife AI could not start* | Open `%LOCALAPPDATA%\CapLife AI\server.log` and send it to the developer. |
 | The window does not open | Start the app again, or open the address shown in `server.log` in a browser. |
 
