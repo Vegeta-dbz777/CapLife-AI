@@ -36,22 +36,41 @@ function Find-Python {
     return $null
 }
 
+# Python's own installer, used when winget is missing or fails: 3.12.10 is the last 3.12 release with one.
+$PythonUrl = 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe'
+
+function Download($url, $file) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor
+        [Net.SecurityProtocolType]::Tls12
+    $ProgressPreference = 'SilentlyContinue'  # Windows PowerShell downloads far faster without the progress bar
+    Write-Host "Downloading $url"
+    Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
+}
+
 function Install-Python {
-    # Offer to install Python 3.12 with winget, the app installer built into Windows 10 and 11.
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        Write-Host ('Python could not be installed automatically: the Windows app installer (winget) ' +
-                    'is not available.') -ForegroundColor Yellow
-        return
-    }
+    # Install Python 3.12 without asking: with winget, the app installer built into Windows 10 and 11, or
+    # else with Python's own installer from python.org. Both for this Windows user only: no administrator rights.
     Write-Host 'CapLife AI needs Python 3.11 to 3.14, and none was found on this computer.' -ForegroundColor Yellow
-    $answer = Read-Host 'Install Python 3.12 now? It is free and takes 1 to 3 minutes. [Y/n]'
-    if ($answer -and $answer.Trim() -notmatch '^(y|yes)$') { return }
-    Write-Host 'Installing Python 3.12. If Windows asks for permission, click Yes.'
-    $common = @('install', '--exact', '--id', 'Python.Python.3.12', '--silent',
-                '--accept-package-agreements', '--accept-source-agreements')
-    & winget @common --scope user  # for this Windows user only: no administrator rights needed
-    if ($LASTEXITCODE -ne 0 -and -not (Find-Python)) {
-        & winget @common  # the default installation, which may ask for permission
+    Write-Host 'Installing Python 3.12 (free, 1 to 3 minutes).'
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        $common = @('install', '--exact', '--id', 'Python.Python.3.12', '--source', 'winget', '--silent',
+                    '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+        & winget @common --scope user
+        if (Find-Python) { return }
+    }
+    $setup = Join-Path $env:TEMP 'python-3.12-amd64.exe'
+    try {
+        Download $PythonUrl $setup
+        Write-Host 'Installing Python 3.12.'
+        $run = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList '/quiet', 'InstallAllUsers=0',
+            'InstallLauncherAllUsers=0', 'PrependPath=1', 'Include_test=0', 'Include_doc=0'
+        if ($run.ExitCode -ne 0) {
+            Write-Host "Python's installer ended with code $($run.ExitCode)." -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host "Could not install Python: $($_.Exception.Message)" -ForegroundColor Yellow
+    } finally {
+        Remove-Item $setup -ErrorAction SilentlyContinue
     }
 }
 
@@ -76,16 +95,12 @@ function Test-VCRuntime {
 function Install-VCRuntime {
     Write-Host 'The AI engine needs a recent Microsoft Visual C++ runtime, which this computer does not have.' `
         -ForegroundColor Yellow
-    $answer = Read-Host 'Install it now from Microsoft? It is free and takes about a minute. [Y/n]'
-    if ($answer -and $answer.Trim() -notmatch '^(y|yes)$') { return }
+    Write-Host 'Installing it from Microsoft (free, about a minute).'
     $setup = Join-Path $env:TEMP 'vc_redist.x64.exe'
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor
-            [Net.SecurityProtocolType]::Tls12
-        $ProgressPreference = 'SilentlyContinue'  # Windows PowerShell downloads far faster without the progress bar
-        Write-Host "Downloading $VCRuntimeUrl"
-        Invoke-WebRequest -Uri $VCRuntimeUrl -OutFile $setup -UseBasicParsing
-        Write-Host 'Installing. When Windows asks for permission, click Yes.'
+        Download $VCRuntimeUrl $setup
+        # It installs for the whole computer, so Windows itself asks for permission once (it cannot be skipped).
+        Write-Host 'When Windows asks "Do you want to allow this app to make changes", click Yes.'
         $run = Start-Process -FilePath $setup -ArgumentList '/install', '/passive', '/norestart' `
             -Verb RunAs -Wait -PassThru
         # 0: installed; 1638: a newer version is already there; 3010: installed, a restart is recommended

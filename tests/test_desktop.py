@@ -176,10 +176,15 @@ def test_install_lists_the_app_in_installed_apps_and_uninstall_removes_it():
     assert "Remove-Item $UninstallKey" in uninstall
 
 
-def test_install_offers_to_install_python_when_none_is_found():
+def test_install_installs_python_when_none_is_found():
     install = (ROOT / "desktop" / "install.ps1").read_text(encoding="ascii")
     assert "function Install-Python" in install and "'Python.Python.3.12'" in install
     assert "--scope user" in install  # no administrator rights needed
+    # Without winget (or if it fails), Python's own installer, quietly and for this user only.
+    assert "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe" in install
+    assert "'/quiet', 'InstallAllUsers=0'" in install
+    # Nothing to type: the installer never stops to ask.
+    assert "Read-Host" not in install
     # Found again right after installing, even though this window's PATH predates the install.
     assert "Programs\\Python" in install
     assert install.index("Install-Python\n    $Python = Find-Python") < install.index("Fail (\"Python 3.11 to 3.14 was not found")
