@@ -39,14 +39,21 @@ If Windows shows *Windows protected your PC*, click **More info**, then **Run an
 
 ## Updates
 
-Each time CapLife AI opens with an internet connection, it checks for a newer version and installs it on
-its own: the small start-up window says *Updating CapLife AI to version …*, then the app opens as usual.
-Most updates take a few seconds; one that needs new packages can take a few minutes. Nothing about you or
-your files is sent, saved datasets and models are kept, and if a new version does not load, the app keeps
-the old one. Without internet it simply opens as it is. The version is shown in **Installed apps**.
+CapLife AI keeps itself up to date:
 
-To turn updates off on a computer that must never go online, create an empty file named `no-updates.txt` in
-`%LOCALAPPDATA%\CapLife AI`.
+- **Opened with internet, a newer version available:** it installs by itself. The small start-up window
+  says *Updating CapLife AI to version …*, then the app opens on the new version. Most updates take a few
+  seconds; one that needs new packages can take a few minutes.
+- **Opened with internet, already up to date:** it opens normally, with no message.
+- **Opened without internet:** it opens normally, unless it saw a newer version while it was last open with
+  internet (it checks about every 30 minutes while open). Then it asks *Update available … Update the app?*
+  - **Yes**, with the internet now turned on: it updates, then opens the new version.
+  - **Yes**, still without internet: it says the update can't be installed without internet and asks
+    *Keep using the old version?* **Yes** opens the version you have, and the update is offered again next time.
+  - **No**: it opens the version you have.
+
+Nothing about you or your files is sent, saved datasets and models are kept, and if a new version does not
+load, the app keeps the old one. The version is shown in **Installed apps**.
 
 New versions are published automatically: when a change is merged into the project's main branch and its
 tests pass, GitHub builds the zip and publishes it as a release, unless the app's files did not change.

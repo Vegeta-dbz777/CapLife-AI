@@ -19,11 +19,11 @@ statistics.
 
 ### Updates
 
-Each time the app opens with an internet connection, it checks the CapLife AI project's page on GitHub
-for a newer version, and installs it if there is one. This check downloads a small file describing the
-latest version; nothing about you, your files or your results is sent. Your saved datasets and models
-are kept. Without internet the app opens as it is. To turn updates off, create an empty file named
-`no-updates.txt` in this folder: `{folder}`
+When the app opens, and about every 30 minutes while it is open, it checks the CapLife AI project's page
+on GitHub for a newer version, if there is an internet connection. A newer version is installed the next
+time the app opens. This check downloads a small file describing the latest version; nothing about you,
+your files or your results is sent. Your saved datasets and models are kept. Without internet the app
+opens as it is.
 
 ### Saved datasets and models
 
@@ -47,7 +47,7 @@ def render(app_url: str, desktop: bool = False) -> None:
     st.caption(f"CapLife AI · last updated {LAST_UPDATED}")
     if desktop:
         from caplife.desktop import database_path
-        st.markdown(DESKTOP_POLICY.format(path=database_path(), folder=database_path().parent))
+        st.markdown(DESKTOP_POLICY.format(path=database_path()))
         return
     st.markdown(f"""
 CapLife AI is a research prototype for monitoring aluminum electrolytic capacitor health and
