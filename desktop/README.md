@@ -51,10 +51,10 @@ because the app, its model and its fonts are all on the computer.
 
 ## Uninstall
 
-Close the app, then open **Settings > Apps > Installed apps**, find **CapLife AI** and click
-**Uninstall** (or double-click **Uninstall CapLife AI.bat**). It removes the shortcuts and the packages.
-It asks before deleting the saved datasets and models; type `YES` only to delete them too. Then delete the
-app folder.
+Open **Settings > Apps > Installed apps**, find **CapLife AI** and click **Uninstall** (or double-click
+**Uninstall CapLife AI.bat**). It closes the app if it is open and removes the shortcuts and the packages.
+It asks before deleting the saved datasets and models; type `YES` only to delete them too. When its window
+closes, the app folder is removed as well (any files of your own in it are kept).
 
 ## Problems
 

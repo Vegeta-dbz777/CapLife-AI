@@ -6,8 +6,9 @@ $App = Split-Path -Parent $PSScriptRoot
 $Data = Join-Path $env:LOCALAPPDATA 'CapLife AI'
 
 foreach ($place in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
+    if (-not $place) { continue }
     $link = Join-Path $place 'CapLife AI.lnk'
-    if ($place -and (Test-Path $link)) { Remove-Item $link; Write-Host "Removed $link" }
+    if (Test-Path $link) { Remove-Item $link; Write-Host "Removed $link" }
 }
 $UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CapLifeAI'
 
@@ -42,4 +43,32 @@ if (Test-Path $Data) {
     if ($answer -ceq 'YES') { Remove-Item $Data -Recurse -Force; Write-Host "Removed $Data" }
     else { Write-Host "Kept $Data" }
 }
-Write-Host 'CapLife AI is uninstalled. The app folder itself can now be deleted.' -ForegroundColor Green
+# The app folder holds this script, so it is removed by a hidden helper once this window has closed. Only
+# the names the CapLife AI zip contains are removed (never a developer's git checkout), and the folder itself
+# only if nothing else is left in it.
+$AppItems = @('.streamlit', '.venv', '__pycache__', 'app.py', 'artifacts', 'assets', 'caplife', 'desktop',
+              'HOW TO INSTALL.txt', 'Install CapLife AI.bat', 'requirements.txt', 'sample_data', 'static',
+              'Uninstall CapLife AI.bat')
+$RemoveFolder = (Test-Path (Join-Path $App 'desktop\uninstall.ps1')) -and -not (Test-Path (Join-Path $App '.git'))
+if ($RemoveFolder) {
+    # Wait for this script and for the black window (the cmd.exe that ran the .bat), which may be using the folder.
+    $waitFor = @($PID)
+    try {
+        $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $PID" -ErrorAction Stop
+        $cmd = Get-Process -Id $parent.ParentProcessId -ErrorAction Stop
+        if ($cmd.ProcessName -eq 'cmd') { $waitFor += $cmd.Id }
+    } catch {}
+    $quoted = "'" + $App.Replace("'", "''") + "'"
+    $names = ($AppItems | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ','
+    $helper = "Wait-Process -Id $($waitFor -join ',') -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; " +
+              "`$app = $quoted; foreach (`$name in @($names)) { " +
+              "Remove-Item -LiteralPath (Join-Path `$app `$name) -Recurse -Force -ErrorAction SilentlyContinue }; " +
+              "if (-not (Get-ChildItem -LiteralPath `$app -Force)) { Remove-Item -LiteralPath `$app -Force }"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($helper))
+    Start-Process powershell.exe -WindowStyle Hidden -WorkingDirectory $env:TEMP `
+        -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded
+    Write-Host "CapLife AI is uninstalled. The app folder '$App' is removed when this window closes." `
+        -ForegroundColor Green
+} else {
+    Write-Host 'CapLife AI is uninstalled. The app folder itself can now be deleted.' -ForegroundColor Green
+}

@@ -185,6 +185,24 @@ def test_uninstall_stops_the_app_and_says_while_it_removes_the_environment():
     assert said < uninstall.index("rd /s /q") < uninstall.index("Remove-Item $UninstallKey")
 
 
+def test_uninstall_removes_only_the_zips_own_files_from_the_app_folder(tmp_path):
+    import re
+    import zipfile
+    spec = importlib.util.spec_from_file_location("caplife_build_zip", ROOT / "desktop" / "build_zip.py")
+    build_zip = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_zip)
+    uninstall = (ROOT / "desktop" / "uninstall.ps1").read_text(encoding="ascii")
+    listed = re.search(r"\$AppItems = @\((.+?)\)", uninstall, re.S).group(1)
+    items = set(re.findall(r"'([^']+)'", listed))
+    archive = build_zip.build(tmp_path / "app.zip")
+    top = {name.split("/")[1] for name in zipfile.ZipFile(archive).namelist()}
+    assert top <= items and items - top == {".venv", "__pycache__"}
+    # Never in a git checkout; the folder itself only once it is empty; after this window has closed.
+    assert "-not (Test-Path (Join-Path $App '.git'))" in uninstall
+    assert "if (-not (Get-ChildItem -LiteralPath `$app -Force))" in uninstall
+    assert "Wait-Process -Id" in uninstall and "-WorkingDirectory $env:TEMP" in uninstall
+
+
 def test_install_installs_python_when_none_is_found():
     install = (ROOT / "desktop" / "install.ps1").read_text(encoding="ascii")
     assert "function Install-Python" in install and "'Python.Python.3.12'" in install
