@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why so little snow in Sønderborg?</title>
+<meta name="claude:search" content="A seven-minute low-poly 3D explainer film, built in three.js, about why the Danish coastal city of Sønderborg sees so little lasting snow. A miniature faceted world of a globe, ocean currents, westerly winds, the town on Alssund and its castle plays in a video player with play, scrub, sound and a voiceover loader. Similar to a documentary motion graphic or animated geography lesson.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#14202a;--ink:#fff6e4;--acc:#e9684a;--bar:#1d2d38}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.4 Oswald,system-ui,sans-serif;overflow:hidden}
+#wrap{position:fixed;inset:0 0 56px 0;display:grid;place-items:center}
+#stage{width:1920px;height:1080px;transform-origin:center;background:#f8dcc0;display:block}
+#load{position:absolute;inset:0;display:grid;place-items:center;font-size:20px;letter-spacing:.04em;pointer-events:none}
+#bar{position:fixed;left:0;right:0;bottom:0;height:56px;display:flex;align-items:center;gap:10px;padding:0 12px;background:var(--bar)}
+button,label.btn{font:500 15px Oswald,sans-serif;color:var(--ink);background:#2c4352;border:0;border-radius:8px;height:40px;min-width:44px;padding:0 12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+button:focus-visible,label.btn:focus-within,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button.on{background:var(--acc)}
+#scrub{flex:1;accent-color:var(--acc);height:40px}
+#time{font-variant-numeric:tabular-nums;width:110px;text-align:center}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+#drop{position:fixed;inset:0;display:none;place-items:center;background:rgba(233,104,74,.25);border:4px dashed var(--acc);font-size:28px;z-index:5}
+body.dragging #drop{display:grid}
+#vo{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8;font-size:13px}
+@media(max-width:640px){#vo{display:none}#time{width:84px;font-size:13px}button,label.btn{padding:0 8px}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js"}}</script>
+</head>
+<body>
+<div id="wrap"><canvas id="stage" width="1920" height="1080"></canvas><div id="load">Building the world…</div></div>
+<div id="bar">
+  <button id="play" aria-label="Play">▶ Play</button>
+  <input id="scrub" type="range" min="0" max="1000" step="1" value="0" aria-label="Scrub">
+  <span id="time">0:00 / 0:00</span>
+  <button id="loop" class="on" aria-pressed="true">Loop</button>
+  <button id="snd" class="on" aria-pressed="true">Sound</button>
+  <label class="btn" for="file">Load voiceover<input id="file" type="file" accept="audio/*"></label>
+  <span id="vo"></span>
+</div>
+<div id="drop">Drop the voiceover audio here</div>
+<script>/*GEO*/</script>
+<script type="module">
+import * as THREE from 'three';
+window.THREE = THREE;
+/*STAGE_SRC*/
+/*SOUND_SRC*/
+/*STYLE_SRC*/
+
+;(async () => {
+  const style = STYLES[STYLES.length - 1];
+  const canvas = document.getElementById('stage');
+  const params = new URLSearchParams(location.search);
+  const renderMode = params.has('render');
+  const S = await K.run(canvas, style, { samples: renderMode ? +(params.get('samples') || style.render.samples) : 3 });
+  window.STYLE = style; window.S = S;
+  window.seek = (t) => S.seek(t);
+  window.DURATION = style.duration;
+  document.getElementById('load').remove();
+  const D = style.duration, $ = (i) => document.getElementById(i);
+  const fit = () => { const w = innerWidth, h = innerHeight - 56, k = Math.min(w / 1920, h / 1080); canvas.style.transform = `scale(${k})`; };
+  addEventListener('resize', fit); fit();
+  if (renderMode) { window.READY = true; S.seek(0); return; }
+
+  let audio = null, playing = false, t = 0, last = 0, stopSound = null, soundOn = true, loop = true;
+  const fmt = (x) => Math.floor(x / 60) + ':' + String(Math.floor(x % 60)).padStart(2, '0');
+  const show = () => { $('scrub').value = Math.round(t / D * 1000); $('time').textContent = fmt(t) + ' / ' + fmt(D); };
+  const ready = () => audio && audio.readyState >= 1;
+  const now = () => (ready() ? audio.currentTime : t);
+  const startSound = () => { if (stopSound) stopSound(); stopSound = null; if (soundOn && playing) stopSound = SOUND.live((k) => style.sound(k), now(), { voiceover: true }); };
+  const halt = () => { if (stopSound) stopSound(); stopSound = null; };
+  const setPlay = (on) => {
+    playing = on; $('play').textContent = on ? '❚❚ Pause' : '▶ Play'; $('play').setAttribute('aria-label', on ? 'Pause' : 'Play');
+    if (on) { if (t >= D - 0.01) t = 0; if (audio) { if (ready()) audio.currentTime = Math.min(t, audio.duration); audio.play().catch(() => {}); } last = performance.now(); startSound(); }
+    else { if (audio) audio.pause(); halt(); }
+  };
+  const seekTo = (x) => { t = K.clamp(x, 0, D); if (ready()) audio.currentTime = Math.min(t, audio.duration || t); halt(); if (playing) startSound(); S.seek(t); show(); };
+  $('play').onclick = () => setPlay(!playing);
+  $('scrub').oninput = (e) => seekTo(e.target.value / 1000 * D);
+  $('loop').onclick = () => { loop = !loop; $('loop').classList.toggle('on', loop); $('loop').setAttribute('aria-pressed', loop); };
+  $('snd').onclick = () => { soundOn = !soundOn; $('snd').classList.toggle('on', soundOn); $('snd').setAttribute('aria-pressed', soundOn); if (soundOn) startSound(); else halt(); };
+  const useFile = (f) => {
+    if (!f || !/^audio\//.test(f.type || 'audio/')) return;
+    if (audio) { audio.pause(); URL.revokeObjectURL(audio.src); }
+    audio = new Audio(URL.createObjectURL(f)); audio.preload = 'auto'; $('vo').textContent = f.name;
+    audio.addEventListener('ended', () => { if (loop) { audio.currentTime = 0; audio.play().catch(() => {}); startSound(); } else setPlay(false); });
+    audio.addEventListener('loadedmetadata', () => { audio.currentTime = Math.min(t, audio.duration); if (playing) { audio.play().catch(() => {}); startSound(); } });
+  };
+  $('file').onchange = (e) => useFile(e.target.files[0]);
+  addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
+  addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
+  addEventListener('drop', (e) => { e.preventDefault(); document.body.classList.remove('dragging'); useFile(e.dataTransfer.files[0]); });
+  addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); setPlay(!playing); } });
+  const frame = (ms) => {
+    if (playing) {
+      if (ready()) { t = audio.currentTime; if (t >= D) { if (loop) { audio.currentTime = 0; t = 0; startSound(); } else setPlay(false); } }
+      else { t += (ms - last) / 1000; last = ms; if (t >= D) { if (loop) { t = 0; startSound(); } else { t = D; setPlay(false); } } }
+      S.seek(Math.min(t, D)); show();
+    } else last = ms;
+    requestAnimationFrame(frame);
+  };
+  S.seek(0); show(); requestAnimationFrame(frame);
+})().catch((e) => { const l = document.getElementById('load'); if (l) l.textContent = 'Could not start: ' + e.message; console.error(e); });
+</script>
+</body>
+</html>
